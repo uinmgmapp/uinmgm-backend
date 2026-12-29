@@ -12,7 +12,7 @@ type Company = { id: string; name: string; admin_name: string | null; admin_emai
   status_reason: string | null; status_at: string | null; note: string | null; created_at: string; setup_done: string | null; staff_n: number | null; apps_on: number | null;
   payments: Payment[]; invites: Invite[] };
 type Price = { app: string; plan: 'trial' | 'standard' | 'enterprise'; base_fee: number; seat_fee: number; updated_at: string };
-type StaffRow = { user_id: string; email: string; name: string | null; role: 'owner' | 'support'; active: boolean; added_at: string; mfa: boolean };
+type StaffRow = { user_id: string | null; email: string; name: string | null; role: 'owner' | 'support'; active: boolean; added_at: string; mfa: boolean; pending?: boolean; dual?: boolean };
 type Lic = { app: string; plan: string; seats: number | null; starts_on: string; ends_on: string | null; active: boolean; added: boolean; note: string | null; trial_used_on: string | null; seats_used: number };
 type Req = { id: string; app: string; plan: string; seats: number | null; note: string | null; status: string; requested_at: string; by: string | null; decided_at: string | null; decided_note: string | null };
 type LogRow = { at: string; action: string; detail: Record<string, unknown> | null; by: string | null };
@@ -317,11 +317,12 @@ async function staff() {
     card(null, h('table', { class: 't' },
       h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', null, 'Role'), h('th', null, 'Authenticator'), h('th', null, 'Access'))),
       h('tbody', null, list.map((s) => h('tr', { class: 'r', onclick: () => staffSheet(s) },
-        h('td', null, h('b', null, s.name ?? s.email), h('div', { class: 'xs mut' }, s.email)),
+        h('td', null, h('b', null, s.name ?? s.email), h('div', { class: 'xs mut' }, s.email),
+          s.dual ? h('div', { class: 'xs mut' }, 'Also your Workplace login. App Backend access goes once the new owner signs in.') : ''),
         h('td', null, s.role === 'owner' ? 'Owner' : 'Support'),
         h('td', null, s.mfa ? h('span', { class: 'pill grn' }, 'Set up') : h('span', { class: 'pill amb' }, 'Not yet')),
-        h('td', null, s.active ? h('span', { class: 'pill grn' }, 'On') : h('span', { class: 'pill' }, 'Off'))))))),
-    card(null, h('p', { class: 'sm mut' }, 'Owners do everything. Support staff can look at companies and prices, and will handle tickets. A person needs a login first: make it in Supabase > Authentication > Users, then add the same email here.')),
+        h('td', null, s.pending ? h('span', { class: 'pill amb' }, 'Waiting for first sign-in') : s.active ? h('span', { class: 'pill grn' }, 'On') : h('span', { class: 'pill' }, 'Off'))))))),
+    card(null, h('p', { class: 'sm mut' }, 'Owners do everything. Support staff can look at companies and prices, and will handle tickets. App Backend logins are kept apart from Workplace: an email used by a Workplace employee can\'t be added here. Add the email, then make the login in Supabase > Authentication > Users (Auto Confirm on). They join the list at their first sign-in.')),
   ]);
 }
 

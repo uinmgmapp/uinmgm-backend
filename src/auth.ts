@@ -1,7 +1,7 @@
 import { sb, errText, rpc } from './shared/supabase';
 import { h, mount } from './shared/ui';
 
-export type Staff = { staff: boolean; role?: 'owner' | 'support'; name?: string | null; email?: string };
+export type Staff = { staff: boolean; workplace?: boolean; role?: 'owner' | 'support'; name?: string | null; email?: string };
 
 function screen(root: HTMLElement, title: string, sub: string | null, ...body: (Node | null)[]) {
   root.className = '';
@@ -21,12 +21,14 @@ export async function requireStaff(root: HTMLElement): Promise<Staff> {
   if (!session) session = await passwordStep(root);
   const me = await rpc<Staff>('vb_whoami').catch(() => ({ staff: false } as Staff));
   if (!me.staff) {
-    screen(root, 'No access', 'This login is not on the App Backend staff list. An App Backend owner can add it under Staff.',
+    screen(root, 'No access', me.workplace ? 'This is a Workplace login. App Backend has logins of its own, so sign in with your App Backend email.'
+      : 'This login is not on the App Backend staff list. An App Backend owner can add it under Staff.',
       h('button', { class: 'go', type: 'button', onclick: signOut }, 'Sign out'));
     return new Promise<Staff>(() => {});
   }
   const { data: lvl } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
   if (lvl?.currentLevel !== 'aal2') await mfaStep(root);
+  await rpc('vb_ready').catch(() => undefined);
   return me;
 }
 
