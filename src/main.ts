@@ -1,0 +1,255 @@
+import './shared/fonts';
+import './shared/styles.css';
+import './app.css';
+import { sb, errText, rpc } from './shared/supabase';
+import { h, mount, toast, fmtDate, fmtDateTime } from './shared/ui';
+import { icon } from './shared/icons';
+import { requireStaff, signOut, type Staff } from './auth';
+
+type Invite = { sent_at: string; admin_email: string; by: string | null };
+type Company = { id: string; name: string; admin_name: string | null; admin_email: string | null; system: string; status: 'setup_pending' | 'active' | 'suspended';
+  note: string | null; created_at: string; setup_done: string | null; staff_n: number | null; invites: Invite[] };
+type Price = { app: string; plan: 'trial' | 'standard' | 'enterprise'; base_fee: number; seat_fee: number; updated_at: string };
+type StaffRow = { user_id: string; email: string; name: string | null; role: 'owner' | 'support'; active: boolean; added_at: string; mfa: boolean };
+type LogRow = { at: string; action: string; detail: Record<string, unknown> | null; by: string | null };
+
+const PAGES = [
+  { key: 'companies', label: 'Companies', icon: 'building' },
+  { key: 'pricing', label: 'Pricing', icon: 'coin' },
+  { key: 'staff', label: 'Staff', icon: 'users', owner: true },
+  { key: 'activity', label: 'Activity', icon: 'list', owner: true },
+] as const;
+type Page = typeof PAGES[number]['key'];
+const APP_NAMES: Record<string, string> = {
+  assets: 'Assets', bizdev: 'Business Development', counter: 'Counter Service', delivery: 'Delivery Service', documents: 'Document Center', egrc: 'eGRC',
+  facility: 'Facility', hr: 'HR', it: 'IT', mailroom: 'Mailroom Service', procurement: 'Procurement', projects: 'Project Management', suppliers: 'Suppliers', training: 'Training',
+};
+const PLANS = ['trial', 'standard', 'enterprise'] as const;
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+const money = (n: number) => Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
+
+const root = document.getElementById('app')!;
+let me: Staff;
+let page: Page = (PAGES.some((p) => p.key === location.hash.slice(1)) ? location.hash.slice(1) : 'companies') as Page;
+const isOwner = () => me.role === 'owner';
+
+async function start() {
+  me = await requireStaff(root);
+  render();
+}
+
+function go(p: Page) { page = p; history.replaceState(null, '', '#' + p); render(); }
+
+function layout(title: string, acts: Node[], body: Node[]) {
+  const closeNav = () => document.body.classList.remove('nav-open');
+  root.className = 'shell';
+  mount(root,
+    h('aside', { id: 'side' },
+      h('div', { class: 'brand' }, h('div', { class: 'seal' }, 'UIN'), h('div', { class: 'bname' }, h('b', null, 'App Backend'), h('small', null, 'uinmgm workplace'))),
+      h('nav', null, PAGES.filter((p) => !('owner' in p) || isOwner()).map((p) =>
+        h('button', { class: 'ni' + (p.key === page ? ' on' : ''), title: p.label, onclick: () => { closeNav(); go(p.key); } }, icon(p.icon), h('span', { class: 'lbl' }, p.label)))),
+      h('div', { class: 'foot' }, h('span', { class: 'fsp xs mut' }, me.name || me.email || ''), h('button', { onclick: signOut }, 'Sign out'))),
+    h('div', { id: 'scrim', onclick: closeNav }),
+    h('div', { id: 'main' },
+      h('header', { id: 'top' },
+        h('button', { class: 'menu', 'aria-label': 'Menu', onclick: () => document.body.classList.toggle('nav-open') }, '☰'),
+        h('div', { class: 'tt' }, h('div', { class: 'crumb' }, 'App Backend'), h('h1', null, title)),
+        h('div', { class: 'acts' }, acts)),
+      h('div', { id: 'view' }, body)));
+}
+
+function card(title: string | null, body: Node | Node[], acts?: Node[]) {
+  return h('section', { class: 'card' }, title || acts ? h('div', { class: 'hd' }, h('h3', null, title ?? ''), acts ?? []) : null, h('div', { class: 'bd' }, body));
+}
+function field(label: string, input: HTMLElement, help?: string) {
+  return h('div', { class: 'fl full' }, h('label', null, label), input, help ? h('div', { class: 'help' }, help) : null);
+}
+function sheet(title: string, body: Node[], foot: Node[], onsubmit?: () => void) {
+  const dlg = h('dialog', { class: 'sheet' });
+  const close = () => { dlg.close(); dlg.remove(); };
+  dlg.appendChild(h('form', { onsubmit: (e: Event) => { e.preventDefault(); onsubmit?.(); } },
+    h('div', { class: 'hd' }, h('h2', null, title), h('button', { type: 'button', class: 'btn ghost sm', onclick: close, 'aria-label': 'Close' }, '✕')),
+    h('div', { class: 'bd' }, body),
+    h('div', { class: 'ft' }, foot, h('button', { type: 'button', class: 'btn', onclick: close }, 'Close'))));
+  document.body.appendChild(dlg);
+  dlg.showModal();
+  return { close };
+}
+async function loading(body: () => Promise<void>) {
+  try { await body(); } catch (e) { layout('App Backend', [], [card(null, h('div', { class: 'msg bad' }, errText(e)))]); }
+}
+
+function render() {
+  if (page === 'companies') return loading(companies);
+  if (page === 'pricing') return loading(pricing);
+  if (page === 'staff' && isOwner()) return loading(staff);
+  if (page === 'activity' && isOwner()) return loading(activity);
+  go('companies');
+}
+
+/* ---------- Companies and setup invitations ---------- */
+
+const statusPill = (c: Company) => c.status === 'active' ? h('span', { class: 'pill grn' }, 'Active')
+  : c.status === 'suspended' ? h('span', { class: 'pill red' }, 'Suspended') : h('span', { class: 'pill amb' }, 'Setup pending');
+
+async function companies() {
+  const list = await rpc<Company[]>('vb_companies');
+  layout('Companies', isOwner() ? [h('button', { class: 'btn p', onclick: () => companySheet(null) }, '+ New company')] : [], [
+    card(null, list.length ? h('table', { class: 't' },
+      h('thead', null, h('tr', null, h('th', null, 'Company'), h('th', null, 'Customer admin'), h('th', null, 'Status'), h('th', null, 'Setup'), h('th', null, 'Last invitation'))),
+      h('tbody', null, list.map((c) => h('tr', { class: 'r', onclick: () => companySheet(c) },
+        h('td', null, h('b', null, c.name), c.system === 'this' ? h('div', { class: 'xs mut' }, 'Runs on uinmgm-core') : null),
+        h('td', null, c.admin_name ?? '', c.admin_email ? h('div', { class: 'xs mut' }, c.admin_email) : null),
+        h('td', null, statusPill(c)),
+        h('td', null, c.setup_done ? `Done ${fmtDate(c.setup_done, 'en')}` : 'Not yet', c.staff_n != null ? h('div', { class: 'xs mut' }, `${c.staff_n} active staff`) : null),
+        h('td', null, c.invites[0] ? fmtDateTime(c.invites[0].sent_at, 'en') : '-'))))) : h('div', { class: 'empty' }, 'No companies yet.')),
+    card(null, h('p', { class: 'sm mut' }, 'For now App Backend shares the uinmgm-core system, so it holds one company. Each new company gets its own system in a later phase. Suspend and support tickets come next.')),
+  ]);
+}
+
+function companySheet(c: Company | null) {
+  const ro = !isOwner();
+  const name = h('input', { value: c?.name ?? '', required: true, disabled: ro });
+  const an = h('input', { value: c?.admin_name ?? '', disabled: ro });
+  const ae = h('input', { type: 'email', value: c?.admin_email ?? '', disabled: ro });
+  const note = h('textarea', { rows: 2, disabled: ro }, c?.note ?? '');
+  const inv = h('div');
+  const save = async () => {
+    try {
+      await rpc('vb_company_save', { p_id: c?.id ?? null, p_name: name.value, p_admin_name: an.value, p_admin_email: ae.value, p_note: note.value });
+      toast('Saved'); s.close(); render();
+    } catch (e) { toast(errText(e), 'err'); }
+  };
+  if (c) inviteBox(inv, c);
+  const s = sheet(c ? c.name : 'New company', [
+    field('Company name', name), field('Customer admin name', an), field('Customer admin email', ae, 'The setup invitation goes here, and this email becomes their login.'),
+    field('Note', note), c ? inv : null,
+  ].filter(Boolean) as Node[], ro ? [] : [h('button', { class: 'btn p', type: 'submit' }, 'Save')], ro ? undefined : save);
+}
+
+function inviteBox(box: HTMLElement, c: Company) {
+  const past = c.invites.length ? h('ul', { class: 'xs mut' }, c.invites.map((i) => h('li', null, `${fmtDateTime(i.sent_at, 'en')} to ${i.admin_email}${i.by ? ` by ${i.by}` : ''}`))) : null;
+  if (c.setup_done) {
+    box.replaceChildren(h('h3', { class: 'secttl' }, 'Setup invitation'),
+      h('p', { class: 'sm' }, `Set up on ${fmtDate(c.setup_done, 'en')}. Their admin now invites staff from Users Management, so no setup invitation is needed.`), past ?? '');
+    return;
+  }
+  const out = h('div');
+  const loginBtn = h('button', { type: 'button', class: 'btn', disabled: !isOwner() || !c.admin_email, onclick: async () => {
+    loginBtn.disabled = true;
+    const { data, error } = await sb.functions.invoke('backend-login', { body: { email: c.admin_email } });
+    loginBtn.disabled = false;
+    if (error) { toast(await fnErr(error), 'err'); return; }
+    const r = data as { exists?: boolean; password?: string };
+    out.replaceChildren(r.exists ? h('div', { class: 'msg' }, 'A login for this email already exists, so nothing changed.')
+      : h('div', { class: 'msg ok' }, h('div', null, 'Login made. Give them this temporary password by phone or in person, not in the email:'),
+        h('div', { class: 'key' }, r.password ?? ''), copyBtn(r.password ?? '')));
+  } }, '1. Make their login');
+  const sendBtn = h('button', { type: 'button', class: 'btn p', disabled: !isOwner() || !c.admin_email, onclick: async () => {
+    try {
+      const r = await rpc<{ company: string; admin_name: string | null; admin_email: string; code: string; url: string }>('vb_invite', { p_company: c.id });
+      const subject = `Set up ${r.company} on uinmgm workplace`;
+      const body = [
+        `Hi ${r.admin_name || 'there'},`, '',
+        `${r.company} is ready on uinmgm workplace, and you'll set it up as its admin.`, '',
+        `1. On a computer, open ${r.url}`,
+        `2. Sign in with ${r.admin_email} and the temporary password we gave you.`,
+        `3. When asked, enter this setup code: ${r.code}`,
+        '4. Set up an authenticator app, then add your company, your first unit and your own details.', '',
+        'After that you can invite your staff from Admin > Users Management.', '',
+        'uinmgm',
+      ].join('\n');
+      out.replaceChildren(h('div', { class: 'msg ok' }, 'Your mail app should open with the invitation. If it doesn\'t, copy it from here:'),
+        h('pre', { class: 'pre sm' }, `To: ${r.admin_email}\nSubject: ${subject}\n\n${body}`), copyBtn(body));
+      location.href = `mailto:${encodeURIComponent(r.admin_email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    } catch (e) { toast(errText(e), 'err'); }
+  } }, '2. Send invitation');
+  box.replaceChildren(h('h3', { class: 'secttl' }, 'Setup invitation'),
+    h('p', { class: 'sm mut' }, c.admin_email ? 'Make their login first, then send the invitation. It carries the setup code for their system.' : 'Add the customer admin\'s email and save first.'),
+    h('div', { class: 'row' }, loginBtn, ' ', sendBtn), out, past ?? '');
+}
+
+async function fnErr(e: unknown): Promise<string> {
+  const ctx = (e as { context?: Response }).context;
+  try { const j = await ctx?.json(); if (j?.error) return String(j.error); } catch { /* fall through */ }
+  return errText(e);
+}
+function copyBtn(text: string) {
+  return h('button', { type: 'button', class: 'btn sm', onclick: async () => { await navigator.clipboard.writeText(text); toast('Copied'); } }, 'Copy');
+}
+
+/* ---------- Pricing ---------- */
+
+async function pricing() {
+  const r = await rpc<{ prices: Price[]; published: string | null; differs: boolean }>('vb_prices');
+  const apps = [...new Set(r.prices.map((p) => p.app))].sort((a, b) => (APP_NAMES[a] ?? a).localeCompare(APP_NAMES[b] ?? b));
+  const pub = h('button', { class: 'btn p', disabled: !isOwner(), onclick: async () => {
+    if (!confirm('Publish this price list to every company\'s Admin > App licences?')) return;
+    try { const n = await rpc<number>('vb_prices_publish'); toast(`Published ${n} prices`); render(); } catch (e) { toast(errText(e), 'err'); }
+  } }, 'Publish to companies');
+  const row = (app: string) => {
+    const cells = PLANS.map((plan) => {
+      const p = r.prices.find((x) => x.app === app && x.plan === plan);
+      const base = h('input', { type: 'number', min: 0, step: 'any', class: 'qn', value: p?.base_fee ?? 0, disabled: !isOwner(), 'aria-label': `${APP_NAMES[app] ?? app} ${plan} base fee` });
+      const seat = h('input', { type: 'number', min: 0, step: 'any', class: 'qn', value: p?.seat_fee ?? 0, disabled: !isOwner(), 'aria-label': `${APP_NAMES[app] ?? app} ${plan} per seat` });
+      const saveIt = async () => {
+        try { await rpc('vb_price_save', { p_app: app, p_plan: plan, p_base: Number(base.value), p_seat: Number(seat.value) }); toast('Saved'); render(); }
+        catch (e) { toast(errText(e), 'err'); }
+      };
+      base.addEventListener('change', saveIt); seat.addEventListener('change', saveIt);
+      return h('td', null, h('div', { class: 'pcell' }, h('span', { class: 'xs mut' }, 'Base'), base), h('div', { class: 'pcell' }, h('span', { class: 'xs mut' }, 'Per seat'), seat));
+    });
+    return h('tr', null, h('td', null, h('b', null, APP_NAMES[app] ?? app), h('div', { class: 'xs mut' }, app)), cells);
+  };
+  layout('Pricing', isOwner() ? [pub] : [], [
+    r.differs ? card(null, h('div', { class: 'msg' }, 'Some prices here differ from what companies see. Press Publish to companies to send them.')) : null,
+    card('Monthly price per app (THB)', h('table', { class: 't qlines' },
+      h('thead', null, h('tr', null, h('th', null, 'App'), PLANS.map((p) => h('th', null, cap(p))))),
+      h('tbody', null, apps.map(row))),
+      [h('span', { class: 'xs mut' }, r.published ? `Last published ${fmtDateTime(r.published, 'en')}` : 'Not published from here yet')]),
+    card(null, h('p', { class: 'sm mut' }, 'A change saves as soon as you leave the box. Companies see new prices in Admin > App licences after you publish. Licence totals there are base fee plus seats times the per-seat fee, before VAT.')),
+  ].filter(Boolean) as Node[]);
+}
+
+/* ---------- Staff ---------- */
+
+async function staff() {
+  const list = await rpc<StaffRow[]>('vb_staff');
+  layout('Staff', [h('button', { class: 'btn p', onclick: () => staffSheet(null) }, '+ Add staff')], [
+    card(null, h('table', { class: 't' },
+      h('thead', null, h('tr', null, h('th', null, 'Name'), h('th', null, 'Role'), h('th', null, 'Authenticator'), h('th', null, 'Access'))),
+      h('tbody', null, list.map((s) => h('tr', { class: 'r', onclick: () => staffSheet(s) },
+        h('td', null, h('b', null, s.name ?? s.email), h('div', { class: 'xs mut' }, s.email)),
+        h('td', null, s.role === 'owner' ? 'Owner' : 'Support'),
+        h('td', null, s.mfa ? h('span', { class: 'pill grn' }, 'Set up') : h('span', { class: 'pill amb' }, 'Not yet')),
+        h('td', null, s.active ? h('span', { class: 'pill grn' }, 'On') : h('span', { class: 'pill' }, 'Off'))))))),
+    card(null, h('p', { class: 'sm mut' }, 'Owners do everything. Support staff can look at companies and prices, and will handle tickets. A person needs a login first: make it in Supabase > Authentication > Users, then add the same email here.')),
+  ]);
+}
+
+function staffSheet(s: StaffRow | null) {
+  const email = h('input', { type: 'email', value: s?.email ?? '', required: true, disabled: Boolean(s) });
+  const name = h('input', { value: s?.name ?? '' });
+  const role = h('select', null, h('option', { value: 'support', selected: s?.role !== 'owner' || undefined }, 'Support'), h('option', { value: 'owner', selected: s?.role === 'owner' || undefined }, 'Owner'));
+  const active = h('input', { type: 'checkbox', checked: s ? s.active : true });
+  const d = sheet(s ? (s.name ?? s.email) : 'Add staff', [field('Email', email), field('Name', name), field('Role', role),
+    h('label', { class: 'chk' }, active, 'Can sign in to App Backend')],
+  [h('button', { class: 'btn p', type: 'submit' }, 'Save')], async () => {
+    try { await rpc('vb_staff_save', { p_email: email.value, p_name: name.value, p_role: role.value, p_active: active.checked }); toast('Saved'); d.close(); render(); }
+    catch (e) { toast(errText(e), 'err'); }
+  });
+}
+
+/* ---------- Activity ---------- */
+
+const ACTION: Record<string, string> = { 'company.save': 'Saved a company', 'invitation.send': 'Sent a setup invitation', 'price.save': 'Changed a price',
+  'prices.publish': 'Published prices', 'staff.save': 'Saved a staff member', 'login.create': 'Made a customer admin login' };
+async function activity() {
+  const list = await rpc<LogRow[]>('vb_log');
+  layout('Activity', [], [card(null, list.length ? h('table', { class: 't' },
+    h('thead', null, h('tr', null, h('th', null, 'When'), h('th', null, 'Who'), h('th', null, 'What'), h('th', null, 'Details'))),
+    h('tbody', null, list.map((l) => h('tr', null, h('td', null, fmtDateTime(l.at, 'en')), h('td', null, l.by ?? ''), h('td', null, ACTION[l.action] ?? l.action),
+      h('td', { class: 'xs mut' }, Object.entries(l.detail ?? {}).filter(([k]) => k !== 'company').map(([k, v]) => `${k}: ${typeof v === 'number' ? money(v) : String(v)}`).join(', ')))))) : h('div', { class: 'empty' }, 'Nothing yet.'))]);
+}
+
+start();
