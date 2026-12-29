@@ -15,10 +15,14 @@ type Price = { app: string; plan: 'trial' | 'standard' | 'enterprise'; base_fee:
 type StaffRow = { user_id: string | null; email: string; name: string | null; role: 'owner' | 'support'; active: boolean; added_at: string; mfa: boolean; pending?: boolean; dual?: boolean };
 type Lic = { app: string; plan: string; seats: number | null; starts_on: string; ends_on: string | null; active: boolean; added: boolean; note: string | null; trial_used_on: string | null; seats_used: number };
 type Req = { id: string; app: string; plan: string; seats: number | null; note: string | null; status: string; requested_at: string; by: string | null; decided_at: string | null; decided_note: string | null };
+type TMsg = { from_staff: boolean; author: string | null; body: string; internal: boolean; at: string };
+type Ticket = { id: string; no: string; subject: string; kind: string; urgency: string; status: string; app: string | null; raised_by_name: string | null;
+  raised_by_email: string | null; company: string | null; assigned_to: string | null; assigned_name: string | null; created_at: string; updated_at: string; messages: TMsg[] };
 type LogRow = { at: string; action: string; detail: Record<string, unknown> | null; by: string | null };
 
 const PAGES = [
   { key: 'companies', label: 'Companies', icon: 'building' },
+  { key: 'tickets', label: 'Tickets', icon: 'note' },
   { key: 'licences', label: 'Licences', icon: 'idcard' },
   { key: 'pricing', label: 'Pricing', icon: 'coin' },
   { key: 'staff', label: 'Staff', icon: 'users', owner: true },
@@ -86,11 +90,77 @@ async function loading(body: () => Promise<void>) {
 
 function render() {
   if (page === 'companies') return loading(companies);
+  if (page === 'tickets') return loading(tickets);
   if (page === 'licences') return loading(licences);
   if (page === 'pricing') return loading(pricing);
   if (page === 'staff' && isOwner()) return loading(staff);
   if (page === 'activity' && isOwner()) return loading(activity);
   go('companies');
+}
+
+/* ---------- Support tickets ---------- */
+
+const T_STATUS: Record<string, [string, string]> = {
+  open: ['New or reopened', 'amb'], in_progress: ['Working on it', 'blu'], waiting: ['Waiting for customer', ''], resolved: ['Resolved', 'grn'], closed: ['Closed', ''],
+};
+const T_URG: Record<string, [string, string]> = { urgent: ['Urgent', 'red'], high: ['High', 'amb'], normal: ['Normal', ''], low: ['Low', ''] };
+const T_KIND: Record<string, string> = { problem: 'Problem', question: 'Question', request: 'Request' };
+const tPill = (m: Record<string, [string, string]>, k: string) => h('span', { class: 'pill ' + (m[k]?.[1] ?? '') }, m[k]?.[0] ?? k);
+let tFilter: 'active' | 'all' = 'active';
+
+async function tickets() {
+  const all = await rpc<Ticket[]>('vb_tickets');
+  const list = tFilter === 'all' ? all : all.filter((x) => x.status !== 'resolved' && x.status !== 'closed');
+  const nOpen = all.filter((x) => x.status === 'open').length;
+  layout('Tickets', [
+    h('button', { class: 'btn sm' + (tFilter === 'active' ? ' p' : ''), onclick: () => { tFilter = 'active'; render(); } }, 'Open'),
+    h('button', { class: 'btn sm' + (tFilter === 'all' ? ' p' : ''), onclick: () => { tFilter = 'all'; render(); } }, 'All'),
+  ], [
+    card(null, list.length ? h('table', { class: 't' },
+      h('thead', null, h('tr', null, h('th', null, 'Ticket'), h('th', null, 'From'), h('th', null, 'Status'), h('th', null, 'Urgency'), h('th', null, 'Updated'))),
+      h('tbody', null, list.map((x) => h('tr', { class: 'r', onclick: () => ticketSheet(x) },
+        h('td', null, h('b', null, x.subject), h('div', { class: 'xs mut' }, `${x.no} · ${T_KIND[x.kind] ?? x.kind}${x.app ? ' · ' + x.app : ''}`)),
+        h('td', null, x.raised_by_name ?? '-', h('div', { class: 'xs mut' }, x.company ?? '')),
+        h('td', null, tPill(T_STATUS, x.status), x.assigned_name ? h('div', { class: 'xs mut' }, x.assigned_name) : ''),
+        h('td', null, tPill(T_URG, x.urgency)),
+        h('td', null, fmtDateTime(x.updated_at, 'en'))))))
+      : h('div', { class: 'empty' }, tFilter === 'active' ? 'No open tickets.' : 'No tickets yet.')),
+    card(null, h('p', { class: 'sm mut' }, `${nOpen} new or reopened. Staff send tickets from Workplace > More > Help and support. A reply goes to the person who sent it and sets the ticket to Waiting for customer. An internal note is only seen here.`)),
+  ]);
+}
+
+async function ticketSheet(x: Ticket) {
+  const staffList = isOwner() ? await rpc<StaffRow[]>('vb_staff').catch(() => [] as StaffRow[]) : [];
+  const body = h('textarea', { rows: 4, placeholder: 'Write to the customer, or an internal note' }) as HTMLTextAreaElement;
+  const internal = h('input', { type: 'checkbox' }) as HTMLInputElement;
+  const status = h('select', null, Object.entries(T_STATUS).map(([k, [l]]) => h('option', { value: k, selected: k === x.status || undefined }, l))) as HTMLSelectElement;
+  const urgency = h('select', null, Object.entries(T_URG).map(([k, [l]]) => h('option', { value: k, selected: k === x.urgency || undefined }, l))) as HTMLSelectElement;
+  const assign = h('select', { disabled: !isOwner() },
+    h('option', { value: '' }, 'Nobody yet'),
+    (isOwner() ? staffList.filter((s) => s.user_id && s.active) : x.assigned_to ? [{ user_id: x.assigned_to, name: x.assigned_name, email: '' }] : [])
+      .map((s) => h('option', { value: s.user_id!, selected: s.user_id === x.assigned_to || undefined }, s.name || s.email))) as HTMLSelectElement;
+  const thread = h('div', { class: 'tthread' }, x.messages.map((m) => h('div', { class: 'tmsg' + (m.from_staff ? ' us' : '') + (m.internal ? ' note' : '') },
+    h('div', { class: 'xs mut' }, `${m.internal ? 'Internal note · ' : ''}${m.author ?? (m.from_staff ? 'uinmgm support' : 'Customer')} · ${fmtDateTime(m.at, 'en')}`),
+    h('div', { class: 'tbody' }, m.body))));
+  const d = sheet(`${x.no} ${x.subject}`, [
+    h('p', { class: 'xs mut' }, `${x.raised_by_name ?? '-'}${x.raised_by_email ? ' <' + x.raised_by_email + '>' : ''} · ${x.company ?? ''} · ${T_KIND[x.kind] ?? x.kind}${x.app ? ' · ' + x.app : ''} · sent ${fmtDateTime(x.created_at, 'en')}`),
+    thread,
+    h('p', { class: 'sm mut' }, x.status === 'closed' ? 'Closed. The customer can\'t reply to it.' : ''),
+    field('Reply', body), h('label', { class: 'chk' }, internal, 'Internal note (only App Backend staff see it)'),
+    h('div', { class: 'row' }, field('Status', status), field('Urgency', urgency), field('Assigned to', assign)),
+  ], [
+    h('button', { type: 'button', class: 'btn', onclick: async () => {
+      try { await rpc('vb_ticket_update', { p_ticket: x.id, p_status: status.value, p_urgency: urgency.value, p_assign: assign.value || null }); toast('Saved'); d.close(); render(); }
+      catch (e) { toast(errText(e), 'err'); }
+    } }, 'Save status'),
+    h('button', { type: 'submit', class: 'btn p' }, 'Send'),
+  ], async () => {
+    try {
+      await rpc('vb_ticket_reply', { p_ticket: x.id, p_body: body.value, p_internal: internal.checked, p_status: status.value !== x.status ? status.value : null });
+      toast(internal.checked ? 'Note saved' : 'Reply sent'); d.close(); render();
+    } catch (e) { toast(errText(e), 'err'); }
+  });
+  thread.scrollTop = thread.scrollHeight;
 }
 
 /* ---------- Companies and setup invitations ---------- */
@@ -378,7 +448,7 @@ function staffSheet(s: StaffRow | null) {
 /* ---------- Activity ---------- */
 
 const ACTION: Record<string, string> = { 'company.save': 'Saved a company', 'invitation.send': 'Sent a setup invitation', 'price.save': 'Changed a price',
-  'prices.publish': 'Published prices', 'staff.save': 'Saved a staff member', 'licence.save': 'Changed a licence', 'request.approve': 'Approved a buy request', 'request.decline': 'Declined a buy request', 'login.create': 'Made a customer admin login', 'company.suspend': 'Suspended a company', 'company.resume': 'Resumed a company', 'payment.add': 'Recorded a payment', 'company.delete_asked': 'Customer asked to delete their company', 'company.restore_asked': 'Customer asked to restore their company', 'company.restore': 'Restored a company', 'company.delete_now': 'Pressed Delete now', 'company.deleted': 'Company deleted', 'staff.joined': 'Staff member joined', 'staff.separated': 'Workplace login removed from App Backend' };
+  'prices.publish': 'Published prices', 'staff.save': 'Saved a staff member', 'licence.save': 'Changed a licence', 'request.approve': 'Approved a buy request', 'request.decline': 'Declined a buy request', 'login.create': 'Made a customer admin login', 'company.suspend': 'Suspended a company', 'company.resume': 'Resumed a company', 'payment.add': 'Recorded a payment', 'company.delete_asked': 'Customer asked to delete their company', 'company.restore_asked': 'Customer asked to restore their company', 'company.restore': 'Restored a company', 'company.delete_now': 'Pressed Delete now', 'company.deleted': 'Company deleted', 'staff.joined': 'Staff member joined', 'staff.separated': 'Workplace login removed from App Backend', 'ticket.reply': 'Replied to a ticket', 'ticket.note': 'Added an internal note', 'ticket.update': 'Changed a ticket' };
 async function activity() {
   const list = await rpc<LogRow[]>('vb_log');
   layout('Activity', [], [card(null, list.length ? h('table', { class: 't' },
