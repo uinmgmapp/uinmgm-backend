@@ -106,7 +106,7 @@ begin
   if not exists (select 1 from vendor.companies c where c.admin_email = mail) then
     raise exception 'Only a company''s customer admin email can get a login here.';
   end if;
-  if exists (select 1 from vendor.staff s where lower(s.email) = mail) then
+  if exists (select 1 from vendor.staff s where lower(s.email) = mail) or exists (select 1 from vendor.staff_pending p where p.email = mail) then
     raise exception 'That email is an App Backend staff login. The customer admin needs their own email.';
   end if;
   if exists (select 1 from auth.users u where lower(u.email) = mail) then return false; end if;
