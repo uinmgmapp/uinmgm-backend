@@ -7,8 +7,10 @@ import { icon } from './shared/icons';
 import { requireStaff, signOut, type Staff } from './auth';
 
 type Invite = { sent_at: string; admin_email: string; by: string | null };
+type Payment = { paid_on: string; amount: number | null; note: string | null; by: string | null };
 type Company = { id: string; name: string; admin_name: string | null; admin_email: string | null; system: string; status: 'setup_pending' | 'active' | 'suspended';
-  note: string | null; created_at: string; setup_done: string | null; staff_n: number | null; invites: Invite[] };
+  status_reason: string | null; status_at: string | null; note: string | null; created_at: string; setup_done: string | null; staff_n: number | null; apps_on: number | null;
+  payments: Payment[]; invites: Invite[] };
 type Price = { app: string; plan: 'trial' | 'standard' | 'enterprise'; base_fee: number; seat_fee: number; updated_at: string };
 type StaffRow = { user_id: string; email: string; name: string | null; role: 'owner' | 'support'; active: boolean; added_at: string; mfa: boolean };
 type Lic = { app: string; plan: string; seats: number | null; starts_on: string; ends_on: string | null; active: boolean; added: boolean; note: string | null; trial_used_on: string | null; seats_used: number };
@@ -100,14 +102,14 @@ async function companies() {
   const list = await rpc<Company[]>('vb_companies');
   layout('Companies', isOwner() ? [h('button', { class: 'btn p', onclick: () => companySheet(null) }, '+ New company')] : [], [
     card(null, list.length ? h('table', { class: 't' },
-      h('thead', null, h('tr', null, h('th', null, 'Company'), h('th', null, 'Customer admin'), h('th', null, 'Status'), h('th', null, 'Setup'), h('th', null, 'Last invitation'))),
+      h('thead', null, h('tr', null, h('th', null, 'Company'), h('th', null, 'Customer admin'), h('th', null, 'Status'), h('th', null, 'Setup'), h('th', null, 'Last payment'))),
       h('tbody', null, list.map((c) => h('tr', { class: 'r', onclick: () => companySheet(c) },
         h('td', null, h('b', null, c.name), c.system === 'this' ? h('div', { class: 'xs mut' }, 'Runs on uinmgm-core') : null),
         h('td', null, c.admin_name ?? '', c.admin_email ? h('div', { class: 'xs mut' }, c.admin_email) : null),
-        h('td', null, statusPill(c)),
-        h('td', null, c.setup_done ? `Done ${fmtDate(c.setup_done, 'en')}` : 'Not yet', c.staff_n != null ? h('div', { class: 'xs mut' }, `${c.staff_n} active staff`) : null),
-        h('td', null, c.invites[0] ? fmtDateTime(c.invites[0].sent_at, 'en') : '-'))))) : h('div', { class: 'empty' }, 'No companies yet.')),
-    card(null, h('p', { class: 'sm mut' }, 'For now App Backend shares the uinmgm-core system, so it holds one company. Each new company gets its own system in a later phase. Suspend and support tickets come next.')),
+        h('td', null, statusPill(c), c.status === 'suspended' && c.status_reason ? h('div', { class: 'xs mut' }, c.status_reason) : null),
+        h('td', null, c.setup_done ? `Done ${fmtDate(c.setup_done, 'en')}` : 'Not yet', c.staff_n != null ? h('div', { class: 'xs mut' }, `${c.staff_n} active staff, ${c.apps_on ?? 0} apps on`) : null),
+        h('td', null, c.payments[0] ? `${fmtDate(c.payments[0].paid_on, 'en')}${c.payments[0].amount != null ? ` · ${money(c.payments[0].amount)} THB` : ''}` : 'None recorded'))))) : h('div', { class: 'empty' }, 'No companies yet.')),
+    card(null, h('p', { class: 'sm mut' }, 'For now App Backend shares the uinmgm-core system, so it holds one company. Each new company gets its own system in a later phase. Open a company to record a payment or suspend it.')),
   ]);
 }
 
@@ -124,11 +126,42 @@ function companySheet(c: Company | null) {
       toast('Saved'); s.close(); render();
     } catch (e) { toast(errText(e), 'err'); }
   };
-  if (c) inviteBox(inv, c);
+  const stat = h('div'); const pay = h('div');
+  if (c) { inviteBox(inv, c); statusBox(stat, c); paymentsBox(pay, c); }
   const s = sheet(c ? c.name : 'New company', [
     field('Company name', name), field('Customer admin name', an), field('Customer admin email', ae, 'The setup invitation goes here, and this email becomes their login.'),
-    field('Note', note), c ? inv : null,
+    field('Note', note), c ? stat : null, c ? pay : null, c ? inv : null,
   ].filter(Boolean) as Node[], ro ? [] : [h('button', { class: 'btn p', type: 'submit' }, 'Save')], ro ? undefined : save);
+}
+
+function statusBox(box: HTMLElement, c: Company) {
+  const head = h('h3', { class: 'secttl' }, 'Status');
+  if (c.status === 'setup_pending') { box.replaceChildren(head, h('p', { class: 'sm mut' }, 'Waiting for the customer admin to finish setup.')); return; }
+  const reason = h('input', { placeholder: 'For example: invoice INV-2027-001 unpaid' });
+  const act = async (status: 'active' | 'suspended') => {
+    if (status === 'suspended' && !confirm(`Suspend ${c.name}? Nobody there can use the workplace until you resume it. Their data is kept.`)) return;
+    try { await rpc('vb_company_status', { p_company: c.id, p_status: status, p_reason: reason.value }); toast(status === 'active' ? 'Resumed' : 'Suspended'); document.querySelector('dialog')?.remove(); render(); }
+    catch (e) { toast(errText(e), 'err'); }
+  };
+  box.replaceChildren(head,
+    c.status === 'suspended'
+      ? h('div', null, h('p', { class: 'sm' }, statusPill(c), ` since ${c.status_at ? fmtDateTime(c.status_at, 'en') : ''}. ${c.status_reason ?? ''}`),
+          isOwner() ? h('button', { type: 'button', class: 'btn p', onclick: () => act('active') }, 'Resume') : '')
+      : h('div', null, h('p', { class: 'sm' }, statusPill(c), ' Everyone at the company can sign in.'),
+          isOwner() ? h('div', { class: 'row' }, reason, h('button', { type: 'button', class: 'btn d', onclick: () => act('suspended') }, 'Suspend')) : null));
+}
+
+function paymentsBox(box: HTMLElement, c: Company) {
+  const day = h('input', { type: 'date', value: new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10) });
+  const amt = h('input', { type: 'number', min: 0, step: 'any', placeholder: 'Amount (THB)' });
+  const note = h('input', { placeholder: 'Invoice or receipt number' });
+  box.replaceChildren(h('h3', { class: 'secttl' }, 'Payments'),
+    c.payments.length ? h('ul', { class: 'sm' }, c.payments.slice(0, 6).map((p) => h('li', null,
+      `${fmtDate(p.paid_on, 'en')}${p.amount != null ? ` · ${money(p.amount)} THB` : ''}${p.note ? ` · ${p.note}` : ''}${p.by ? ` (${p.by})` : ''}`))) : h('p', { class: 'sm mut' }, 'No payments recorded yet.'),
+    isOwner() ? h('div', { class: 'row' }, day, amt, note, h('button', { type: 'button', class: 'btn', onclick: async () => {
+      try { await rpc('vb_payment_add', { p_company: c.id, p_paid_on: day.value, p_amount: amt.value === '' ? null : Number(amt.value), p_note: note.value }); toast('Payment recorded'); document.querySelector('dialog')?.remove(); render(); }
+      catch (e) { toast(errText(e), 'err'); }
+    } }, 'Record payment')) : '');
 }
 
 function inviteBox(box: HTMLElement, c: Company) {
@@ -308,7 +341,7 @@ function staffSheet(s: StaffRow | null) {
 /* ---------- Activity ---------- */
 
 const ACTION: Record<string, string> = { 'company.save': 'Saved a company', 'invitation.send': 'Sent a setup invitation', 'price.save': 'Changed a price',
-  'prices.publish': 'Published prices', 'staff.save': 'Saved a staff member', 'licence.save': 'Changed a licence', 'request.approve': 'Approved a buy request', 'request.decline': 'Declined a buy request', 'login.create': 'Made a customer admin login' };
+  'prices.publish': 'Published prices', 'staff.save': 'Saved a staff member', 'licence.save': 'Changed a licence', 'request.approve': 'Approved a buy request', 'request.decline': 'Declined a buy request', 'login.create': 'Made a customer admin login', 'company.suspend': 'Suspended a company', 'company.resume': 'Resumed a company', 'payment.add': 'Recorded a payment' };
 async function activity() {
   const list = await rpc<LogRow[]>('vb_log');
   layout('Activity', [], [card(null, list.length ? h('table', { class: 't' },
