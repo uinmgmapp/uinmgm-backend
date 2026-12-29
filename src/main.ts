@@ -11,10 +11,13 @@ type Company = { id: string; name: string; admin_name: string | null; admin_emai
   note: string | null; created_at: string; setup_done: string | null; staff_n: number | null; invites: Invite[] };
 type Price = { app: string; plan: 'trial' | 'standard' | 'enterprise'; base_fee: number; seat_fee: number; updated_at: string };
 type StaffRow = { user_id: string; email: string; name: string | null; role: 'owner' | 'support'; active: boolean; added_at: string; mfa: boolean };
+type Lic = { app: string; plan: string; seats: number | null; starts_on: string; ends_on: string | null; active: boolean; note: string | null; trial_used_on: string | null; seats_used: number };
+type Req = { id: string; app: string; plan: string; seats: number | null; note: string | null; status: string; requested_at: string; by: string | null; decided_at: string | null; decided_note: string | null };
 type LogRow = { at: string; action: string; detail: Record<string, unknown> | null; by: string | null };
 
 const PAGES = [
   { key: 'companies', label: 'Companies', icon: 'building' },
+  { key: 'licences', label: 'Licences', icon: 'idcard' },
   { key: 'pricing', label: 'Pricing', icon: 'coin' },
   { key: 'staff', label: 'Staff', icon: 'users', owner: true },
   { key: 'activity', label: 'Activity', icon: 'list', owner: true },
@@ -81,6 +84,7 @@ async function loading(body: () => Promise<void>) {
 
 function render() {
   if (page === 'companies') return loading(companies);
+  if (page === 'licences') return loading(licences);
   if (page === 'pricing') return loading(pricing);
   if (page === 'staff' && isOwner()) return loading(staff);
   if (page === 'activity' && isOwner()) return loading(activity);
@@ -178,6 +182,67 @@ function copyBtn(text: string) {
   return h('button', { type: 'button', class: 'btn sm', onclick: async () => { await navigator.clipboard.writeText(text); toast('Copied'); } }, 'Copy');
 }
 
+/* ---------- Licences and buy requests ---------- */
+
+const todayIso = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
+const plusYear = () => new Date(Date.now() + 7 * 3600e3 + 365 * 86400e3).toISOString().slice(0, 10);
+const licState = (l: Lic) => !l.active ? h('span', { class: 'pill' }, 'Off')
+  : l.ends_on && l.ends_on < todayIso() ? h('span', { class: 'pill red' }, 'Expired')
+  : l.starts_on > todayIso() ? h('span', { class: 'pill blu' }, 'Starts later') : h('span', { class: 'pill grn' }, 'On');
+
+async function licences() {
+  const r = await rpc<{ licences: Lic[]; requests: Req[] }>('vb_licences');
+  const waiting = r.requests.filter((q) => q.status === 'pending');
+  layout('Licences', [], [
+    card(`Buy requests waiting (${waiting.length})`, waiting.length ? h('table', { class: 't' },
+      h('thead', null, h('tr', null, h('th', null, 'App'), h('th', null, 'Plan and seats'), h('th', null, 'Asked'), h('th', null, ''))),
+      h('tbody', null, waiting.map((q) => h('tr', null,
+        h('td', null, h('b', null, APP_NAMES[q.app] ?? q.app), q.note ? h('div', { class: 'xs mut' }, q.note) : null),
+        h('td', null, `${cap(q.plan)} · ${q.seats ?? 'seats not set'}`),
+        h('td', { class: 'sm' }, fmtDateTime(q.requested_at, 'en'), q.by ? h('div', { class: 'xs mut' }, q.by) : null),
+        h('td', null, isOwner() ? h('button', { class: 'btn sm p', onclick: () => decideSheet(q) }, 'Decide') : null))))) : h('div', { class: 'empty' }, 'Nothing waiting.')),
+    card('Licences on this system', h('table', { class: 't' },
+      h('thead', null, h('tr', null, h('th', null, 'App'), h('th', null, 'Plan'), h('th', null, 'Seats'), h('th', null, 'Period'), h('th', null, 'State'))),
+      h('tbody', null, r.licences.map((l) => h('tr', { class: isOwner() ? 'r' : '', onclick: isOwner() ? () => licSheet(l) : undefined },
+        h('td', null, h('b', null, APP_NAMES[l.app] ?? l.app), l.trial_used_on ? h('div', { class: 'xs mut' }, `Trial used ${fmtDate(l.trial_used_on, 'en')}`) : null),
+        h('td', null, cap(l.plan)),
+        h('td', null, `${l.seats_used} / ${l.seats ?? 'unlimited'}`),
+        h('td', { class: 'sm' }, `${fmtDate(l.starts_on, 'en')} to ${l.ends_on ? fmtDate(l.ends_on, 'en') : 'no end'}`, l.note ? h('div', { class: 'xs mut' }, l.note) : null),
+        h('td', null, licState(l))))))),
+    card(null, h('p', { class: 'sm mut' }, 'The company starts free trials itself in Admin > Marketplace and asks to buy there. Approve a request once payment is in, and its plan turns on straight away. Change any licence by opening its row.')),
+  ]);
+}
+
+function decideSheet(q: Req) {
+  const ends = h('input', { type: 'date', value: plusYear() });
+  const note = h('input', { placeholder: 'For example the invoice number' });
+  const d = sheet(`${APP_NAMES[q.app] ?? q.app}: ${cap(q.plan)}`, [
+    h('p', { class: 'sm' }, `Asked ${fmtDateTime(q.requested_at, 'en')}${q.by ? ` by ${q.by}` : ''} for ${q.seats ?? 'an unset number of'} seats.`),
+    field('Paid until', ends), field('Note the company sees', note)],
+  [h('button', { class: 'btn d', type: 'button', onclick: async () => {
+    try { await rpc('vb_request_decide', { p_id: q.id, p_ok: false, p_ends: null, p_note: note.value }); toast('Declined'); d.close(); render(); } catch (e) { toast(errText(e), 'err'); }
+  } }, 'Decline'), h('button', { class: 'btn p', type: 'submit' }, 'Approve and turn on')], async () => {
+    try { await rpc('vb_request_decide', { p_id: q.id, p_ok: true, p_ends: ends.value || null, p_note: note.value }); toast('Turned on'); d.close(); render(); } catch (e) { toast(errText(e), 'err'); }
+  });
+}
+
+function licSheet(l: Lic) {
+  const plan = h('select', null, PLANS.map((p) => h('option', { value: p, selected: p === l.plan || undefined }, cap(p))));
+  const seats = h('input', { type: 'number', min: 1, value: l.seats ?? '' });
+  const starts = h('input', { type: 'date', value: l.active ? l.starts_on : todayIso(), required: true });
+  const ends = h('input', { type: 'date', value: l.active ? (l.ends_on ?? '') : plusYear() });
+  const on = h('input', { type: 'checkbox', checked: l.active });
+  const note = h('input', { value: l.note ?? '' });
+  const d = sheet(APP_NAMES[l.app] ?? l.app, [field('Plan', plan), field('Seats', seats, 'Leave empty for unlimited.'), field('Starts', starts), field('Ends', ends, 'Leave empty for no end date.'),
+    h('label', { class: 'chk' }, on, 'Licence is on'), field('Note the company sees', note)],
+  [h('button', { class: 'btn p', type: 'submit' }, 'Save')], async () => {
+    try {
+      await rpc('vb_licence_save', { p_app: l.app, p_plan: plan.value, p_seats: seats.value ? Number(seats.value) : null, p_starts: starts.value, p_ends: ends.value || null, p_active: on.checked, p_note: note.value });
+      toast('Saved'); d.close(); render();
+    } catch (e) { toast(errText(e), 'err'); }
+  });
+}
+
 /* ---------- Pricing ---------- */
 
 async function pricing() {
@@ -243,7 +308,7 @@ function staffSheet(s: StaffRow | null) {
 /* ---------- Activity ---------- */
 
 const ACTION: Record<string, string> = { 'company.save': 'Saved a company', 'invitation.send': 'Sent a setup invitation', 'price.save': 'Changed a price',
-  'prices.publish': 'Published prices', 'staff.save': 'Saved a staff member', 'login.create': 'Made a customer admin login' };
+  'prices.publish': 'Published prices', 'staff.save': 'Saved a staff member', 'licence.save': 'Changed a licence', 'request.approve': 'Approved a buy request', 'request.decline': 'Declined a buy request', 'login.create': 'Made a customer admin login' };
 async function activity() {
   const list = await rpc<LogRow[]>('vb_log');
   layout('Activity', [], [card(null, list.length ? h('table', { class: 't' },
