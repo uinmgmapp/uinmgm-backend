@@ -11,7 +11,7 @@ type Company = { id: string; name: string; admin_name: string | null; admin_emai
   note: string | null; created_at: string; setup_done: string | null; staff_n: number | null; invites: Invite[] };
 type Price = { app: string; plan: 'trial' | 'standard' | 'enterprise'; base_fee: number; seat_fee: number; updated_at: string };
 type StaffRow = { user_id: string; email: string; name: string | null; role: 'owner' | 'support'; active: boolean; added_at: string; mfa: boolean };
-type Lic = { app: string; plan: string; seats: number | null; starts_on: string; ends_on: string | null; active: boolean; note: string | null; trial_used_on: string | null; seats_used: number };
+type Lic = { app: string; plan: string; seats: number | null; starts_on: string; ends_on: string | null; active: boolean; added: boolean; note: string | null; trial_used_on: string | null; seats_used: number };
 type Req = { id: string; app: string; plan: string; seats: number | null; note: string | null; status: string; requested_at: string; by: string | null; decided_at: string | null; decided_note: string | null };
 type LogRow = { at: string; action: string; detail: Record<string, unknown> | null; by: string | null };
 
@@ -186,7 +186,7 @@ function copyBtn(text: string) {
 
 const todayIso = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
 const plusYear = () => new Date(Date.now() + 7 * 3600e3 + 365 * 86400e3).toISOString().slice(0, 10);
-const licState = (l: Lic) => !l.active ? h('span', { class: 'pill' }, 'Off')
+const licState = (l: Lic) => !l.added ? h('span', { class: 'pill' }, 'Not added') : !l.active ? h('span', { class: 'pill' }, 'Off')
   : l.ends_on && l.ends_on < todayIso() ? h('span', { class: 'pill red' }, 'Expired')
   : l.starts_on > todayIso() ? h('span', { class: 'pill blu' }, 'Starts later') : h('span', { class: 'pill grn' }, 'On');
 
