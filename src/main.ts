@@ -8,8 +8,8 @@ import { requireStaff, signOut, type Staff } from './auth';
 
 type Invite = { sent_at: string; admin_email: string; by: string | null };
 type Payment = { paid_on: string; amount: number | null; note: string | null; by: string | null };
-type Company = { id: string; name: string; admin_name: string | null; admin_email: string | null; system: string; status: 'setup_pending' | 'active' | 'suspended';
-  status_reason: string | null; status_at: string | null; note: string | null; created_at: string; setup_done: string | null; staff_n: number | null; apps_on: number | null;
+type Company = { id: string; name: string; admin_name: string | null; admin_email: string | null; system: string; status: 'setup_pending' | 'active' | 'suspended' | 'deleting';
+  status_reason: string | null; status_at: string | null; delete_on: string | null; delete_asked_by: string | null; restore_asked_at: string | null; deleted_at: string | null; backup_at: string | null; note: string | null; created_at: string; setup_done: string | null; staff_n: number | null; apps_on: number | null;
   payments: Payment[]; invites: Invite[] };
 type Price = { app: string; plan: 'trial' | 'standard' | 'enterprise'; base_fee: number; seat_fee: number; updated_at: string };
 type StaffRow = { user_id: string | null; email: string; name: string | null; role: 'owner' | 'support'; active: boolean; added_at: string; mfa: boolean; pending?: boolean; dual?: boolean };
@@ -96,7 +96,8 @@ function render() {
 /* ---------- Companies and setup invitations ---------- */
 
 const statusPill = (c: Company) => c.status === 'active' ? h('span', { class: 'pill grn' }, 'Active')
-  : c.status === 'suspended' ? h('span', { class: 'pill red' }, 'Suspended') : h('span', { class: 'pill amb' }, 'Setup pending');
+  : c.status === 'suspended' ? h('span', { class: 'pill red' }, 'Suspended') : c.status === 'deleting' ? h('span', { class: 'pill red' }, 'Being deleted')
+  : h('span', { class: 'pill amb' }, 'Setup pending');
 
 async function companies() {
   const list = await rpc<Company[]>('vb_companies');
@@ -106,7 +107,9 @@ async function companies() {
       h('tbody', null, list.map((c) => h('tr', { class: 'r', onclick: () => companySheet(c) },
         h('td', null, h('b', null, c.name), c.system === 'this' ? h('div', { class: 'xs mut' }, 'Runs on uinmgm-core') : null),
         h('td', null, c.admin_name ?? '', c.admin_email ? h('div', { class: 'xs mut' }, c.admin_email) : null),
-        h('td', null, statusPill(c), c.status === 'suspended' && c.status_reason ? h('div', { class: 'xs mut' }, c.status_reason) : null),
+        h('td', null, statusPill(c), c.status === 'suspended' && c.status_reason ? h('div', { class: 'xs mut' }, c.status_reason) : null,
+          c.status === 'deleting' && c.delete_on ? h('div', { class: 'xs mut' }, `On ${fmtDate(c.delete_on, 'en')}${c.restore_asked_at ? ' · asked to restore' : ''}`) : null,
+          c.status === 'setup_pending' && c.deleted_at ? h('div', { class: 'xs mut' }, `Deleted ${fmtDate(c.deleted_at, 'en')}`) : null),
         h('td', null, c.setup_done ? `Done ${fmtDate(c.setup_done, 'en')}` : 'Not yet', c.staff_n != null ? h('div', { class: 'xs mut' }, `${c.staff_n} active staff, ${c.apps_on ?? 0} apps on`) : null),
         h('td', null, c.payments[0] ? `${fmtDate(c.payments[0].paid_on, 'en')}${c.payments[0].amount != null ? ` · ${money(c.payments[0].amount)} THB` : ''}` : 'None recorded'))))) : h('div', { class: 'empty' }, 'No companies yet.')),
     card(null, h('p', { class: 'sm mut' }, 'For now App Backend shares the uinmgm-core system, so it holds one company. Each new company gets its own system in a later phase. Open a company to record a payment or suspend it.')),
@@ -136,7 +139,8 @@ function companySheet(c: Company | null) {
 
 function statusBox(box: HTMLElement, c: Company) {
   const head = h('h3', { class: 'secttl' }, 'Status');
-  if (c.status === 'setup_pending') { box.replaceChildren(head, h('p', { class: 'sm mut' }, 'Waiting for the customer admin to finish setup.')); return; }
+  if (c.status === 'setup_pending') { box.replaceChildren(head, h('p', { class: 'sm mut' }, c.deleted_at ? `Deleted on ${fmtDateTime(c.deleted_at, 'en')}. Send a new setup invitation to start again.` : 'Waiting for the customer admin to finish setup.')); return; }
+  if (c.status === 'deleting') { deletingBox(box, head, c); return; }
   const reason = h('input', { placeholder: 'For example: invoice INV-2027-001 unpaid' });
   const act = async (status: 'active' | 'suspended') => {
     if (status === 'suspended' && !confirm(`Suspend ${c.name}? Nobody there can use the workplace until you resume it. Their data is kept.`)) return;
@@ -149,6 +153,38 @@ function statusBox(box: HTMLElement, c: Company) {
           isOwner() ? h('button', { type: 'button', class: 'btn p', onclick: () => act('active') }, 'Resume') : '')
       : h('div', null, h('p', { class: 'sm' }, statusPill(c), ' Everyone at the company can sign in.'),
           isOwner() ? h('div', { class: 'row' }, reason, h('button', { type: 'button', class: 'btn d', onclick: () => act('suspended') }, 'Suspend')) : null));
+}
+
+function deletingBox(box: HTMLElement, head: Node, c: Company) {
+  const when = c.delete_on ? new Date(c.delete_on) : null;
+  const due = when ? when.getTime() <= Date.now() : false;
+  const lines = [
+    h('p', { class: 'sm' }, statusPill(c), ` ${c.delete_asked_by ?? 'Their admin'} asked to delete the company on ${c.status_at ? fmtDateTime(c.status_at, 'en') : '-'}.`),
+    h('p', { class: 'sm' }, due ? 'Deletion runs at 03:30 (Thai time) after the next nightly backup.' : `Everything is deleted on ${when ? fmtDateTime(when.toISOString(), 'en') : '-'}, after that night's backup. Nobody there can use the workplace until then.`),
+    c.restore_asked_at ? h('div', { class: 'banner info' }, `Their admin asked to restore it on ${fmtDateTime(c.restore_asked_at, 'en')}.`) : '',
+  ];
+  const restore = async () => {
+    if (!confirm(`Restore ${c.name}? Everyone there can use the workplace again, and nothing is deleted.`)) return;
+    try { await rpc('vb_company_status', { p_company: c.id, p_status: 'active', p_reason: '' }); toast('Restored'); document.querySelector('dialog')?.remove(); render(); }
+    catch (e) { toast(errText(e), 'err'); }
+  };
+  const typed = h('input', { placeholder: `Type ${c.name} to confirm`, autocomplete: 'off' }) as HTMLInputElement;
+  const code = h('input', { inputmode: 'numeric', maxlength: 6, placeholder: 'Authenticator code', autocomplete: 'one-time-code' }) as HTMLInputElement;
+  const now = async () => {
+    if (typed.value.trim().toLowerCase() !== c.name.toLowerCase()) { toast('Type the company name exactly as shown.', 'err'); return; }
+    const { data: f } = await sb.auth.mfa.listFactors();
+    const totp = f?.totp?.find((x) => x.status === 'verified');
+    if (!totp) { toast('No authenticator is set up for this login.', 'err'); return; }
+    const { error } = await sb.auth.mfa.challengeAndVerify({ factorId: totp.id, code: code.value.trim() });
+    if (error) { toast(errText(error), 'err'); return; }
+    await sb.auth.refreshSession();
+    try { await rpc('vb_company_delete_now', { p_company: c.id, p_name: typed.value }); toast('It will be deleted after the next nightly backup'); document.querySelector('dialog')?.remove(); render(); }
+    catch (e) { toast(errText(e), 'err'); }
+  };
+  box.replaceChildren(head, ...lines, isOwner() ? h('div', null,
+    h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn p', onclick: restore }, 'Restore')),
+    due ? '' : h('div', null, h('p', { class: 'xs mut' }, 'Delete now skips the rest of the 30 days. It runs at 03:30 (Thai time), after the nightly backup, and can\'t be undone after that.'),
+      h('div', { class: 'row' }, typed, code, h('button', { type: 'button', class: 'btn d', onclick: now }, 'Delete now')))) : '');
 }
 
 function paymentsBox(box: HTMLElement, c: Company) {
@@ -342,7 +378,7 @@ function staffSheet(s: StaffRow | null) {
 /* ---------- Activity ---------- */
 
 const ACTION: Record<string, string> = { 'company.save': 'Saved a company', 'invitation.send': 'Sent a setup invitation', 'price.save': 'Changed a price',
-  'prices.publish': 'Published prices', 'staff.save': 'Saved a staff member', 'licence.save': 'Changed a licence', 'request.approve': 'Approved a buy request', 'request.decline': 'Declined a buy request', 'login.create': 'Made a customer admin login', 'company.suspend': 'Suspended a company', 'company.resume': 'Resumed a company', 'payment.add': 'Recorded a payment' };
+  'prices.publish': 'Published prices', 'staff.save': 'Saved a staff member', 'licence.save': 'Changed a licence', 'request.approve': 'Approved a buy request', 'request.decline': 'Declined a buy request', 'login.create': 'Made a customer admin login', 'company.suspend': 'Suspended a company', 'company.resume': 'Resumed a company', 'payment.add': 'Recorded a payment', 'company.delete_asked': 'Customer asked to delete their company', 'company.restore_asked': 'Customer asked to restore their company', 'company.restore': 'Restored a company', 'company.delete_now': 'Pressed Delete now', 'company.deleted': 'Company deleted', 'staff.joined': 'Staff member joined', 'staff.separated': 'Workplace login removed from App Backend' };
 async function activity() {
   const list = await rpc<LogRow[]>('vb_log');
   layout('Activity', [], [card(null, list.length ? h('table', { class: 't' },
