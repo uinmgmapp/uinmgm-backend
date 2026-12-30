@@ -117,16 +117,17 @@ async function appInfo() {
   };
   layout('App info', [], [
     card(null, h('table', { class: 't' },
-      h('thead', null, h('tr', null, h('th', null, 'Page'), h('th', null, 'English'), h('th', null, 'Thai'), h('th', null, 'Draft'))),
+      h('thead', null, h('tr', null, h('th', null, 'Page'), h('th', null, 'Effective'), h('th', null, 'English'), h('th', null, 'Thai'), h('th', null, 'Release'))),
       h('tbody', null, list.map((x) => {
         const enChanged = x.body !== (x.published_body ?? '') || (x.version ?? '') !== (x.published_version ?? '');
         const thChanged = (x.body_th ?? '') !== (x.published_body_th ?? '');
-        const en = x.published_at ? h('div', null, h('span', { class: 'pill grn' }, 'Released'), ' ', h('span', { class: 'xs mut' }, when(x)), enChanged ? h('div', null, changedPill.cloneNode(true)) : null)
+        const en = x.published_at ? h('div', null, h('span', { class: 'pill grn' }, 'Released'), enChanged ? h('div', null, changedPill.cloneNode(true)) : null)
           : x.body ? h('span', { class: 'pill amb' }, 'Draft only') : h('span', { class: 'xs mut' }, 'Not written');
         const th = x.published_body_th ? h('div', null, h('span', { class: 'pill grn' }, 'Released'), thChanged ? h('div', null, changedPill.cloneNode(true)) : null)
           : x.body_th ? h('span', { class: 'pill amb' }, 'Draft only') : h('span', { class: 'xs mut' }, 'None, shows English');
         return h('tr', { class: 'r', onclick: () => infoSheet(x) },
           h('td', null, h('b', null, x.title), h('div', { class: 'xs mut' }, x.key === 'about' ? 'About the app, with its version' : x.key === 'terms' ? 'Terms of service' : 'Privacy policy')),
+          h('td', null, x.published_at ? h('span', { class: 'sm' }, when(x)) : h('span', { class: 'xs mut' }, '—')),
           h('td', null, en),
           h('td', null, th),
           h('td', null, (enChanged || thChanged) && x.body
