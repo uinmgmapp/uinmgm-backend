@@ -9,7 +9,7 @@ import { requireStaff, signOut, type Staff } from './auth';
 type Invite = { sent_at: string; admin_email: string; by: string | null };
 type Payment = { paid_on: string; amount: number | null; note: string | null; by: string | null };
 type Company = { id: string; name: string; admin_name: string | null; admin_email: string | null; system: string; status: 'setup_pending' | 'active' | 'suspended' | 'deleting';
-  status_reason: string | null; status_at: string | null; delete_on: string | null; delete_asked_by: string | null; restore_asked_at: string | null; deleted_at: string | null; backup_at: string | null; note: string | null; created_at: string; setup_done: string | null; staff_n: number | null; apps_on: number | null;
+  status_reason: string | null; status_at: string | null; delete_on: string | null; delete_asked_by: string | null; restore_asked_at: string | null; deleted_at: string | null; backup_at: string | null; immediate: boolean | null; note: string | null; created_at: string; setup_done: string | null; staff_n: number | null; apps_on: number | null;
   payments: Payment[]; invites: Invite[] };
 type Price = { app: string; plan: 'trial' | 'standard' | 'enterprise'; base_fee: number; seat_fee: number; updated_at: string };
 type StaffRow = { user_id: string | null; email: string; name: string | null; role: 'owner' | 'support'; active: boolean; added_at: string; mfa: boolean; pending?: boolean; dual?: boolean };
@@ -228,9 +228,14 @@ function statusBox(box: HTMLElement, c: Company) {
 function deletingBox(box: HTMLElement, head: Node, c: Company) {
   const when = c.delete_on ? new Date(c.delete_on) : null;
   const due = when ? when.getTime() <= Date.now() : false;
+  const backupAfter = c.backup_at && when ? new Date(c.backup_at).getTime() > when.getTime() : false;
+  const plan = !due ? `Everything is deleted on ${when ? fmtDateTime(when.toISOString(), 'en') : '-'}, right after that night's backup. Nobody there can use the workplace until then.`
+    : c.immediate ? (backupAfter ? 'Immediately: the backup is done and the deletion has started. It finishes within a few minutes.'
+      : 'Immediately: a fresh backup runs within about 10 minutes, then the deletion starts straight after it.')
+    : 'Scheduled: the deletion runs right after the next nightly backup at 02:30 (Thai time).';
   const lines = [
     h('p', { class: 'sm' }, statusPill(c), ` ${c.delete_asked_by ?? 'Their admin'} asked to delete the company on ${c.status_at ? fmtDateTime(c.status_at, 'en') : '-'}.`),
-    h('p', { class: 'sm' }, due ? 'Deletion runs at 03:30 (Thai time) after the next nightly backup.' : `Everything is deleted on ${when ? fmtDateTime(when.toISOString(), 'en') : '-'}, after that night's backup. Nobody there can use the workplace until then.`),
+    h('p', { class: 'sm' }, plan),
     c.restore_asked_at ? h('div', { class: 'banner info' }, `Their admin asked to restore it on ${fmtDateTime(c.restore_asked_at, 'en')}.`) : '',
   ];
   const restore = async () => {
@@ -240,21 +245,34 @@ function deletingBox(box: HTMLElement, head: Node, c: Company) {
   };
   const typed = h('input', { placeholder: `Type ${c.name} to confirm`, autocomplete: 'off' }) as HTMLInputElement;
   const code = h('input', { inputmode: 'numeric', maxlength: 6, placeholder: 'Authenticator code', autocomplete: 'one-time-code' }) as HTMLInputElement;
-  const now = async () => {
+  const whenSel = h('select', null,
+    h('option', { value: 'now', selected: true }, 'Immediately (backup first, then delete)'),
+    h('option', { value: 'scheduled' }, 'Scheduled (after the 02:30 nightly backup)')) as HTMLSelectElement;
+  const go = async () => {
     if (typed.value.trim().toLowerCase() !== c.name.toLowerCase()) { toast('Type the company name exactly as shown.', 'err'); return; }
+    const msg = whenSel.value === 'now'
+      ? `Delete ${c.name} now? A backup runs within about 10 minutes, then all its data, files and Workplace logins are removed. This can't be undone.`
+      : `Delete ${c.name} after tonight's backup? All its data, files and Workplace logins are removed. You can still press Restore before then.`;
+    if (!confirm(msg)) return;
     const { data: f } = await sb.auth.mfa.listFactors();
     const totp = f?.totp?.find((x) => x.status === 'verified');
     if (!totp) { toast('No authenticator is set up for this login.', 'err'); return; }
     const { error } = await sb.auth.mfa.challengeAndVerify({ factorId: totp.id, code: code.value.trim() });
     if (error) { toast(errText(error), 'err'); return; }
     await sb.auth.refreshSession();
-    try { await rpc('vb_company_delete_now', { p_company: c.id, p_name: typed.value }); toast('It will be deleted after the next nightly backup'); document.querySelector('dialog')?.remove(); render(); }
-    catch (e) { toast(errText(e), 'err'); }
+    try {
+      await rpc('vb_company_delete_now', { p_company: c.id, p_name: typed.value, p_when: whenSel.value });
+      toast(whenSel.value === 'now' ? 'Backup and deletion start within about 10 minutes' : 'It will be deleted after the next nightly backup');
+      document.querySelector('dialog')?.remove(); render();
+    } catch (e) { toast(errText(e), 'err'); }
   };
+  const started = due && c.immediate;
   box.replaceChildren(head, ...lines, isOwner() ? h('div', null,
     h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn p', onclick: restore }, 'Restore')),
-    due ? '' : h('div', null, h('p', { class: 'xs mut' }, 'Delete now skips the rest of the 30 days. It runs at 03:30 (Thai time), after the nightly backup, and can\'t be undone after that.'),
-      h('div', { class: 'row' }, typed, code, h('button', { type: 'button', class: 'btn d', onclick: now }, 'Delete now')))) : '');
+    started ? '' : h('div', null, h('p', { class: 'xs mut' }, due ? 'Delete now: pick when it runs. Both need the company name and your authenticator code.'
+        : 'Delete now skips the rest of the 30 days. Both choices need the company name and your authenticator code.'),
+      h('div', { class: 'row' }, whenSel),
+      h('div', { class: 'row' }, typed, code, h('button', { type: 'button', class: 'btn d', onclick: go }, 'Delete now')))) : '');
 }
 
 function paymentsBox(box: HTMLElement, c: Company) {
@@ -448,7 +466,7 @@ function staffSheet(s: StaffRow | null) {
 /* ---------- Activity ---------- */
 
 const ACTION: Record<string, string> = { 'company.save': 'Saved a company', 'invitation.send': 'Sent a setup invitation', 'price.save': 'Changed a price',
-  'prices.publish': 'Published prices', 'staff.save': 'Saved a staff member', 'licence.save': 'Changed a licence', 'request.approve': 'Approved a buy request', 'request.decline': 'Declined a buy request', 'login.create': 'Made a customer admin login', 'company.suspend': 'Suspended a company', 'company.resume': 'Resumed a company', 'payment.add': 'Recorded a payment', 'company.delete_asked': 'Customer asked to delete their company', 'company.restore_asked': 'Customer asked to restore their company', 'company.restore': 'Restored a company', 'company.delete_now': 'Pressed Delete now', 'company.deleted': 'Company deleted', 'staff.joined': 'Staff member joined', 'staff.separated': 'Workplace login removed from App Backend', 'ticket.reply': 'Replied to a ticket', 'ticket.note': 'Added an internal note', 'ticket.update': 'Changed a ticket' };
+  'prices.publish': 'Published prices', 'staff.save': 'Saved a staff member', 'licence.save': 'Changed a licence', 'request.approve': 'Approved a buy request', 'request.decline': 'Declined a buy request', 'login.create': 'Made a customer admin login', 'company.suspend': 'Suspended a company', 'company.resume': 'Resumed a company', 'payment.add': 'Recorded a payment', 'company.delete_asked': 'Customer asked to delete their company', 'company.restore_asked': 'Customer asked to restore their company', 'company.restore': 'Restored a company', 'company.delete_now': 'Pressed Delete now (scheduled)', 'company.delete_immediately': 'Pressed Delete now (immediately)', 'company.deleted': 'Company deleted', 'staff.joined': 'Staff member joined', 'staff.separated': 'Workplace login removed from App Backend', 'ticket.reply': 'Replied to a ticket', 'ticket.note': 'Added an internal note', 'ticket.update': 'Changed a ticket' };
 async function activity() {
   const list = await rpc<LogRow[]>('vb_log');
   layout('Activity', [], [card(null, list.length ? h('table', { class: 't' },
