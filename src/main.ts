@@ -251,8 +251,8 @@ function deletingBox(box: HTMLElement, head: Node, c: Company) {
   const go = async () => {
     if (typed.value.trim().toLowerCase() !== c.name.toLowerCase()) { toast('Type the company name exactly as shown.', 'err'); return; }
     const msg = whenSel.value === 'now'
-      ? `Delete ${c.name} now? A backup runs within about 10 minutes, then all its data, files and Workplace logins are removed. This can't be undone.`
-      : `Delete ${c.name} after tonight's backup? All its data, files and Workplace logins are removed. You can still press Restore before then.`;
+      ? `Delete ${c.name} now? Check the customer has downloaded the data they need. A backup runs within about 10 minutes, then all its data, files and Workplace logins are removed. This can't be undone.`
+      : `Delete ${c.name} after tonight's backup? Check the customer has downloaded the data they need. All its data, files and Workplace logins are removed. You can still press Restore before then.`;
     if (!confirm(msg)) return;
     const { data: f } = await sb.auth.mfa.listFactors();
     const totp = f?.totp?.find((x) => x.status === 'verified');
@@ -269,7 +269,8 @@ function deletingBox(box: HTMLElement, head: Node, c: Company) {
   const started = due && c.immediate;
   box.replaceChildren(head, ...lines, isOwner() ? h('div', null,
     h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn p', onclick: restore }, 'Restore')),
-    started ? '' : h('div', null, h('p', { class: 'xs mut' }, due ? 'Delete now: pick when it runs. Both need the company name and your authenticator code.'
+    started ? '' : h('div', null, h('div', { class: 'banner bad' }, 'Before you delete: make sure the customer has downloaded the data they need. The final encrypted backup is kept for 30 days, but the company\'s data, files and Workplace logins are gone from the system.'),
+      h('p', { class: 'xs mut' }, due ? 'Delete now: pick when it runs. Both need the company name and your authenticator code.'
         : 'Delete now skips the rest of the 30 days. Both choices need the company name and your authenticator code.'),
       h('div', { class: 'row' }, whenSel),
       h('div', { class: 'row' }, typed, code, h('button', { type: 'button', class: 'btn d', onclick: go }, 'Delete now')))) : '');
