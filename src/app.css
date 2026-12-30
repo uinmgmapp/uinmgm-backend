@@ -157,3 +157,5 @@ input.pin{font:600 28px var(--f-mono);letter-spacing:.3em;text-align:center;padd
 .tmsg.us{align-self:flex-end;background:var(--acc-soft,var(--panel))}
 .tmsg.note{border-style:dashed;background:transparent}
 .tmsg .tbody{white-space:pre-wrap;font-size:13.5px;margin-top:2px}
+
+.ptabs.inner{margin:4px 0 12px;padding:0}

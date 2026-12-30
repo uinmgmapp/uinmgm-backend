@@ -106,37 +106,59 @@ type Info = { key: string; title: string; body: string; title_th: string | null;
 
 async function appInfo() {
   const list = await rpc<Info[]>('vb_app_info');
+  const when = (x: Info) => x.published_at ? `${fmtDateTime(x.published_at, 'en')}${x.published_version ? ' · ' + x.published_version : ''}` : '';
+  const changedPill = h('span', { class: 'pill blu' }, 'Draft changed');
+  // Release from the table: both languages' drafts become what people see
+  const release = async (x: Info, e: Event) => {
+    e.stopPropagation();
+    if (!confirm(`Release "${x.title}" (English${x.body_th ? ' and Thai' : ''}) to every company's Workplace now?`)) return;
+    try { await rpc('vb_app_info_save', { p_key: x.key, p_title: x.title, p_body: x.body, p_version: x.version ?? '', p_publish: true, p_title_th: x.title_th ?? '', p_body_th: x.body_th ?? '' }); toast('Released'); render(); }
+    catch (err) { toast(errText(err), 'err'); }
+  };
   layout('App info', [], [
     card(null, h('table', { class: 't' },
-      h('thead', null, h('tr', null, h('th', null, 'Page'), h('th', null, 'Released'), h('th', null, 'Thai'), h('th', null, 'Draft'))),
+      h('thead', null, h('tr', null, h('th', null, 'Page'), h('th', null, 'English'), h('th', null, 'Thai'), h('th', null, 'Draft'))),
       h('tbody', null, list.map((x) => {
-        const changed = x.body !== (x.published_body ?? '') || (x.body_th ?? '') !== (x.published_body_th ?? '') || (x.version ?? '') !== (x.published_version ?? '');
-        const thai = x.published_body_th ? h('span', { class: 'pill grn' }, 'Released') : x.body_th ? h('span', { class: 'pill amb' }, 'Draft only') : h('span', { class: 'xs mut' }, 'None, shows English');
+        const enChanged = x.body !== (x.published_body ?? '') || (x.version ?? '') !== (x.published_version ?? '');
+        const thChanged = (x.body_th ?? '') !== (x.published_body_th ?? '');
+        const en = x.published_at ? h('div', null, h('span', { class: 'pill grn' }, 'Released'), ' ', h('span', { class: 'xs mut' }, when(x)), enChanged ? h('div', null, changedPill.cloneNode(true)) : null)
+          : x.body ? h('span', { class: 'pill amb' }, 'Draft only') : h('span', { class: 'xs mut' }, 'Not written');
+        const th = x.published_body_th ? h('div', null, h('span', { class: 'pill grn' }, 'Released'), thChanged ? h('div', null, changedPill.cloneNode(true)) : null)
+          : x.body_th ? h('span', { class: 'pill amb' }, 'Draft only') : h('span', { class: 'xs mut' }, 'None, shows English');
         return h('tr', { class: 'r', onclick: () => infoSheet(x) },
           h('td', null, h('b', null, x.title), h('div', { class: 'xs mut' }, x.key === 'about' ? 'About the app, with its version' : x.key === 'terms' ? 'Terms of service' : 'Privacy policy')),
-          h('td', null, x.published_at ? `${fmtDateTime(x.published_at, 'en')}${x.published_version ? ' · v' + x.published_version : ''}` : h('span', { class: 'pill amb' }, 'Not released')),
-          h('td', null, thai),
-          h('td', null, changed ? h('span', { class: 'pill blu' }, 'Changes not released') : h('span', { class: 'xs mut' }, 'Same as released')));
+          h('td', null, en),
+          h('td', null, th),
+          h('td', null, (enChanged || thChanged) && x.body
+            ? (isOwner() ? h('button', { type: 'button', class: 'btn p sm', onclick: (e: Event) => void release(x, e) }, 'Release') : h('span', { class: 'pill blu' }, 'Changes not released'))
+            : h('span', { class: 'xs mut' }, 'Same as released')));
       })))),
-    card(null, h('p', { class: 'sm mut' }, 'These pages show in Workplace > More > App info for every company, in English or Thai to match each person\'s language. A page with no Thai text shows English. Save keeps a draft. Release makes both drafts the versions people see.')),
+    card(null, h('p', { class: 'sm mut' }, 'These pages show in Workplace > More > App info for every company, in English or Thai to match each person\'s language. A page with no Thai text shows English. Open a page to edit its drafts, then press Release here to make both languages the versions people see.')),
   ]);
 }
 
 function infoSheet(x: Info) {
   const title = h('input', { value: x.title, maxlength: 120 }) as HTMLInputElement;
   const version = h('input', { value: x.version ?? '', maxlength: 40, placeholder: x.key === 'about' ? 'For example 1.4.0' : 'For example 2027-01' }) as HTMLInputElement;
-  const body = h('textarea', { rows: 14 }, x.body) as HTMLTextAreaElement;
+  const body = h('textarea', { rows: 18 }, x.body) as HTMLTextAreaElement;
   const titleTh = h('input', { value: x.title_th ?? '', maxlength: 120, lang: 'th' }) as HTMLInputElement;
-  const bodyTh = h('textarea', { rows: 14, lang: 'th' }, x.body_th ?? '') as HTMLTextAreaElement;
-  const save = async (publish: boolean) => {
-    if (publish && !confirm(`Release "${title.value}" to every company's Workplace now?`)) return;
-    try { await rpc('vb_app_info_save', { p_key: x.key, p_title: title.value, p_body: body.value, p_version: version.value, p_publish: publish, p_title_th: titleTh.value, p_body_th: bodyTh.value }); toast(publish ? 'Released' : 'Draft saved'); d.close(); render(); }
+  const bodyTh = h('textarea', { rows: 18, lang: 'th' }, x.body_th ?? '') as HTMLTextAreaElement;
+  const enPane = h('div', null, field('Title', title), field('Text', body, 'Plain text. Line breaks are kept.'));
+  const thPane = h('div', { style: 'display:none' }, field('Title', titleTh), field('Text', bodyTh, 'Optional. Without it, Thai readers see the English text.'));
+  const tabBtn = (label: string, pane: HTMLElement) => h('button', { type: 'button', onclick: (e: Event) => {
+    for (const b of (e.currentTarget as HTMLElement).parentElement!.children) b.classList.remove('on');
+    (e.currentTarget as HTMLElement).classList.add('on');
+    enPane.style.display = pane === enPane ? '' : 'none'; thPane.style.display = pane === thPane ? '' : 'none';
+  } }, label);
+  const tabs = h('div', { class: 'ptabs inner' }, tabBtn('English', enPane as HTMLElement), tabBtn('Thai', thPane as HTMLElement));
+  (tabs.firstChild as HTMLElement).classList.add('on');
+  const save = async () => {
+    try { await rpc('vb_app_info_save', { p_key: x.key, p_title: title.value, p_body: body.value, p_version: version.value, p_publish: false, p_title_th: titleTh.value, p_body_th: bodyTh.value }); toast('Draft saved'); d.close(); render(); }
     catch (e) { toast(errText(e), 'err'); }
   };
-  const d = sheet(x.title, [field('English title', title), field(x.key === 'about' ? 'Version' : 'Version or date', version), field('English text', body, 'Plain text. Line breaks are kept.'),
-    field('Thai title', titleTh), field('Thai text', bodyTh, 'Optional. Without it, Thai readers see the English text.'),
-    h('p', { class: 'xs mut' }, x.published_at ? `Released ${fmtDateTime(x.published_at, 'en')}${x.published_version ? ' as ' + x.published_version : ''}.` : 'Not released yet.')],
-    isOwner() ? [h('button', { type: 'button', class: 'btn', onclick: () => save(false) }, 'Save draft'), h('button', { type: 'button', class: 'btn p', onclick: () => save(true) }, 'Release')] : []);
+  const d = sheet(x.title, [field(x.key === 'about' ? 'Version' : 'Version or date', version), tabs, enPane, thPane,
+    h('p', { class: 'xs mut' }, (x.published_at ? `Released ${fmtDateTime(x.published_at, 'en')}${x.published_version ? ' as ' + x.published_version : ''}. ` : 'Not released yet. ') + 'Release it from the App info table after you save.')],
+    isOwner() ? [h('button', { type: 'button', class: 'btn p', onclick: () => void save() }, 'Save draft')] : []);
 }
 
 /* ---------- Support tickets ---------- */
