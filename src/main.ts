@@ -25,6 +25,7 @@ const PAGES = [
   { key: 'tickets', label: 'Tickets', icon: 'note' },
   { key: 'licences', label: 'Licences', icon: 'idcard' },
   { key: 'pricing', label: 'Pricing', icon: 'coin' },
+  { key: 'appinfo', label: 'App info', icon: 'book' },
   { key: 'staff', label: 'Staff', icon: 'users', owner: true },
   { key: 'activity', label: 'Activity', icon: 'list', owner: true },
 ] as const;
@@ -93,9 +94,44 @@ function render() {
   if (page === 'tickets') return loading(tickets);
   if (page === 'licences') return loading(licences);
   if (page === 'pricing') return loading(pricing);
+  if (page === 'appinfo') return loading(appInfo);
   if (page === 'staff' && isOwner()) return loading(staff);
   if (page === 'activity' && isOwner()) return loading(activity);
   go('companies');
+}
+
+/* ---------- App info released to Workplace (More > App info) ---------- */
+
+type Info = { key: string; title: string; body: string; version: string | null; published_body: string | null; published_version: string | null; published_at: string | null; updated_at: string };
+
+async function appInfo() {
+  const list = await rpc<Info[]>('vb_app_info');
+  layout('App info', [], [
+    card(null, h('table', { class: 't' },
+      h('thead', null, h('tr', null, h('th', null, 'Page'), h('th', null, 'Released'), h('th', null, 'Draft'))),
+      h('tbody', null, list.map((x) => {
+        const changed = x.body !== (x.published_body ?? '') || (x.version ?? '') !== (x.published_version ?? '');
+        return h('tr', { class: 'r', onclick: () => infoSheet(x) },
+          h('td', null, h('b', null, x.title), h('div', { class: 'xs mut' }, x.key === 'about' ? 'About the app, with its version' : x.key === 'terms' ? 'Terms of service' : 'Privacy policy')),
+          h('td', null, x.published_at ? `${fmtDateTime(x.published_at, 'en')}${x.published_version ? ' · v' + x.published_version : ''}` : h('span', { class: 'pill amb' }, 'Not released')),
+          h('td', null, changed ? h('span', { class: 'pill blu' }, 'Changes not released') : h('span', { class: 'xs mut' }, 'Same as released')));
+      })))),
+    card(null, h('p', { class: 'sm mut' }, 'These pages show in Workplace > More > App info for every company. Save keeps a draft. Release makes the draft the version people see.')),
+  ]);
+}
+
+function infoSheet(x: Info) {
+  const title = h('input', { value: x.title, maxlength: 120 }) as HTMLInputElement;
+  const version = h('input', { value: x.version ?? '', maxlength: 40, placeholder: x.key === 'about' ? 'For example 1.4.0' : 'For example 2027-01' }) as HTMLInputElement;
+  const body = h('textarea', { rows: 16 }, x.body) as HTMLTextAreaElement;
+  const save = async (publish: boolean) => {
+    if (publish && !confirm(`Release "${title.value}" to every company's Workplace now?`)) return;
+    try { await rpc('vb_app_info_save', { p_key: x.key, p_title: title.value, p_body: body.value, p_version: version.value, p_publish: publish }); toast(publish ? 'Released' : 'Draft saved'); d.close(); render(); }
+    catch (e) { toast(errText(e), 'err'); }
+  };
+  const d = sheet(x.title, [field('Title', title), field(x.key === 'about' ? 'Version' : 'Version or date', version), field('Text', body, 'Plain text. Line breaks are kept.'),
+    h('p', { class: 'xs mut' }, x.published_at ? `Released ${fmtDateTime(x.published_at, 'en')}${x.published_version ? ' as ' + x.published_version : ''}.` : 'Not released yet.')],
+    isOwner() ? [h('button', { type: 'button', class: 'btn', onclick: () => save(false) }, 'Save draft'), h('button', { type: 'button', class: 'btn p', onclick: () => save(true) }, 'Release')] : []);
 }
 
 /* ---------- Support tickets ---------- */
@@ -467,7 +503,7 @@ function staffSheet(s: StaffRow | null) {
 /* ---------- Activity ---------- */
 
 const ACTION: Record<string, string> = { 'company.save': 'Saved a company', 'invitation.send': 'Sent a setup invitation', 'price.save': 'Changed a price',
-  'prices.publish': 'Published prices', 'staff.save': 'Saved a staff member', 'licence.save': 'Changed a licence', 'request.approve': 'Approved a buy request', 'request.decline': 'Declined a buy request', 'login.create': 'Made a customer admin login', 'company.suspend': 'Suspended a company', 'company.resume': 'Resumed a company', 'payment.add': 'Recorded a payment', 'company.delete_asked': 'Customer asked to delete their company', 'company.restore_asked': 'Customer asked to restore their company', 'company.restore': 'Restored a company', 'company.delete_now': 'Pressed Delete now (scheduled)', 'company.delete_immediately': 'Pressed Delete now (immediately)', 'company.deleted': 'Company deleted', 'staff.joined': 'Staff member joined', 'staff.separated': 'Workplace login removed from App Backend', 'ticket.reply': 'Replied to a ticket', 'ticket.note': 'Added an internal note', 'ticket.update': 'Changed a ticket' };
+  'prices.publish': 'Published prices', 'staff.save': 'Saved a staff member', 'licence.save': 'Changed a licence', 'request.approve': 'Approved a buy request', 'request.decline': 'Declined a buy request', 'login.create': 'Made a customer admin login', 'company.suspend': 'Suspended a company', 'company.resume': 'Resumed a company', 'payment.add': 'Recorded a payment', 'company.delete_asked': 'Customer asked to delete their company', 'company.restore_asked': 'Customer asked to restore their company', 'company.restore': 'Restored a company', 'company.delete_now': 'Pressed Delete now (scheduled)', 'company.delete_immediately': 'Pressed Delete now (immediately)', 'company.deleted': 'Company deleted', 'staff.joined': 'Staff member joined', 'staff.separated': 'Workplace login removed from App Backend', 'ticket.reply': 'Replied to a ticket', 'ticket.note': 'Added an internal note', 'ticket.update': 'Changed a ticket', 'appinfo.save': 'Saved an app info draft', 'appinfo.release': 'Released app info' };
 async function activity() {
   const list = await rpc<LogRow[]>('vb_log');
   layout('Activity', [], [card(null, list.length ? h('table', { class: 't' },
