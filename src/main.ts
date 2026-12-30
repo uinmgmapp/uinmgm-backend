@@ -102,34 +102,39 @@ function render() {
 
 /* ---------- App info released to Workplace (More > App info) ---------- */
 
-type Info = { key: string; title: string; body: string; version: string | null; published_body: string | null; published_version: string | null; published_at: string | null; updated_at: string };
+type Info = { key: string; title: string; body: string; title_th: string | null; body_th: string; version: string | null; published_body: string | null; published_body_th: string | null; published_version: string | null; published_at: string | null; updated_at: string };
 
 async function appInfo() {
   const list = await rpc<Info[]>('vb_app_info');
   layout('App info', [], [
     card(null, h('table', { class: 't' },
-      h('thead', null, h('tr', null, h('th', null, 'Page'), h('th', null, 'Released'), h('th', null, 'Draft'))),
+      h('thead', null, h('tr', null, h('th', null, 'Page'), h('th', null, 'Released'), h('th', null, 'Thai'), h('th', null, 'Draft'))),
       h('tbody', null, list.map((x) => {
-        const changed = x.body !== (x.published_body ?? '') || (x.version ?? '') !== (x.published_version ?? '');
+        const changed = x.body !== (x.published_body ?? '') || (x.body_th ?? '') !== (x.published_body_th ?? '') || (x.version ?? '') !== (x.published_version ?? '');
+        const thai = x.published_body_th ? h('span', { class: 'pill grn' }, 'Released') : x.body_th ? h('span', { class: 'pill amb' }, 'Draft only') : h('span', { class: 'xs mut' }, 'None, shows English');
         return h('tr', { class: 'r', onclick: () => infoSheet(x) },
           h('td', null, h('b', null, x.title), h('div', { class: 'xs mut' }, x.key === 'about' ? 'About the app, with its version' : x.key === 'terms' ? 'Terms of service' : 'Privacy policy')),
           h('td', null, x.published_at ? `${fmtDateTime(x.published_at, 'en')}${x.published_version ? ' · v' + x.published_version : ''}` : h('span', { class: 'pill amb' }, 'Not released')),
+          h('td', null, thai),
           h('td', null, changed ? h('span', { class: 'pill blu' }, 'Changes not released') : h('span', { class: 'xs mut' }, 'Same as released')));
       })))),
-    card(null, h('p', { class: 'sm mut' }, 'These pages show in Workplace > More > App info for every company. Save keeps a draft. Release makes the draft the version people see.')),
+    card(null, h('p', { class: 'sm mut' }, 'These pages show in Workplace > More > App info for every company, in English or Thai to match each person\'s language. A page with no Thai text shows English. Save keeps a draft. Release makes both drafts the versions people see.')),
   ]);
 }
 
 function infoSheet(x: Info) {
   const title = h('input', { value: x.title, maxlength: 120 }) as HTMLInputElement;
   const version = h('input', { value: x.version ?? '', maxlength: 40, placeholder: x.key === 'about' ? 'For example 1.4.0' : 'For example 2027-01' }) as HTMLInputElement;
-  const body = h('textarea', { rows: 16 }, x.body) as HTMLTextAreaElement;
+  const body = h('textarea', { rows: 14 }, x.body) as HTMLTextAreaElement;
+  const titleTh = h('input', { value: x.title_th ?? '', maxlength: 120, lang: 'th' }) as HTMLInputElement;
+  const bodyTh = h('textarea', { rows: 14, lang: 'th' }, x.body_th ?? '') as HTMLTextAreaElement;
   const save = async (publish: boolean) => {
     if (publish && !confirm(`Release "${title.value}" to every company's Workplace now?`)) return;
-    try { await rpc('vb_app_info_save', { p_key: x.key, p_title: title.value, p_body: body.value, p_version: version.value, p_publish: publish }); toast(publish ? 'Released' : 'Draft saved'); d.close(); render(); }
+    try { await rpc('vb_app_info_save', { p_key: x.key, p_title: title.value, p_body: body.value, p_version: version.value, p_publish: publish, p_title_th: titleTh.value, p_body_th: bodyTh.value }); toast(publish ? 'Released' : 'Draft saved'); d.close(); render(); }
     catch (e) { toast(errText(e), 'err'); }
   };
-  const d = sheet(x.title, [field('Title', title), field(x.key === 'about' ? 'Version' : 'Version or date', version), field('Text', body, 'Plain text. Line breaks are kept.'),
+  const d = sheet(x.title, [field('English title', title), field(x.key === 'about' ? 'Version' : 'Version or date', version), field('English text', body, 'Plain text. Line breaks are kept.'),
+    field('Thai title', titleTh), field('Thai text', bodyTh, 'Optional. Without it, Thai readers see the English text.'),
     h('p', { class: 'xs mut' }, x.published_at ? `Released ${fmtDateTime(x.published_at, 'en')}${x.published_version ? ' as ' + x.published_version : ''}.` : 'Not released yet.')],
     isOwner() ? [h('button', { type: 'button', class: 'btn', onclick: () => save(false) }, 'Save draft'), h('button', { type: 'button', class: 'btn p', onclick: () => save(true) }, 'Release')] : []);
 }
