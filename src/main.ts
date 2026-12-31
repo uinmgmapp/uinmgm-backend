@@ -34,7 +34,7 @@ const APP_NAMES: Record<string, string> = {
   assets: 'Assets', bizdev: 'Business Development', counter: 'Counter Service', delivery: 'Delivery Service', documents: 'Document Center', egrc: 'eGRC',
   facility: 'Facility', hr: 'HR', it: 'IT', mailroom: 'Mailroom Service', procurement: 'Procurement', projects: 'Project Management', suppliers: 'Suppliers', training: 'Training',
 };
-const PLANS = ['trial', 'standard', 'enterprise'] as const;
+const PLANS = ['free', 'trial', 'standard', 'enterprise'] as const;
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const money = (n: number) => Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
 
@@ -263,11 +263,13 @@ function companySheet(c: Company | null) {
       toast('Saved'); s.close(); render();
     } catch (e) { toast(errText(e), 'err'); }
   };
-  const stat = h('div'); const pay = h('div');
+  const stat = h('div'); const pay = h('div'); const lic = h('div');
   if (c) { inviteBox(inv, c); statusBox(stat, c); paymentsBox(pay, c); }
+  if (c?.system === 'this') void rpc<{ licences: Lic[] }>('vb_licences').then((r) => lic.replaceChildren(h('h3', { class: 'secttl' }, 'Licences on this company'),
+    companyLicences(r.licences.filter((l) => l.added)), h('p', { class: 'xs mut' }, 'Apps the company has not added are left out. They add apps in Admin > Marketplace.'))).catch(() => undefined);
   const s = sheet(c ? c.name : 'New company', [
     field('Company name', name), field('Customer admin name', an), field('Customer admin email', ae, 'The setup invitation goes here, and this email becomes their login.'),
-    field('Note', note), c ? stat : null, c ? pay : null, c ? inv : null,
+    field('Note', note), c ? stat : null, c ? lic : null, c ? pay : null, c ? inv : null,
   ].filter(Boolean) as Node[], ro ? [] : [h('button', { class: 'btn p', type: 'submit' }, 'Save')], ro ? undefined : save);
 }
 
@@ -412,8 +414,25 @@ const licState = (l: Lic) => !l.added ? h('span', { class: 'pill' }, 'Not added'
   : l.ends_on && l.ends_on < todayIso() ? h('span', { class: 'pill red' }, 'Expired')
   : l.starts_on > todayIso() ? h('span', { class: 'pill blu' }, 'Starts later') : h('span', { class: 'pill grn' }, 'On');
 
+type Total = { app: string; plan: string; companies: number; people: number };
+
+/** One company's licences (today every company on uinmgm-core shares this list). Owners open a row to change it. */
+function companyLicences(ls: Lic[]) {
+  return h('table', { class: 't' },
+    h('thead', null, h('tr', null, h('th', null, 'App'), h('th', null, 'Plan'), h('th', null, 'Seats'), h('th', null, 'Period'), h('th', null, 'State'))),
+    h('tbody', null, ls.map((l) => h('tr', { class: isOwner() ? 'r' : '', onclick: isOwner() ? () => licSheet(l) : undefined },
+      h('td', null, h('b', null, APP_NAMES[l.app] ?? l.app), l.trial_used_on ? h('div', { class: 'xs mut' }, `Trial used ${fmtDate(l.trial_used_on, 'en')}`) : null),
+      h('td', null, cap(l.plan)),
+      h('td', null, `${l.seats_used} / ${l.seats ?? 'unlimited'}`),
+      h('td', { class: 'sm' }, `${fmtDate(l.starts_on, 'en')} to ${l.ends_on ? fmtDate(l.ends_on, 'en') : 'no end'}`, l.note ? h('div', { class: 'xs mut' }, l.note) : null),
+      h('td', null, licState(l))))));
+}
+
 async function licences() {
-  const r = await rpc<{ licences: Lic[]; requests: Req[] }>('vb_licences');
+  const r = await rpc<{ licences: Lic[]; requests: Req[]; totals: Total[]; companies: number }>('vb_licences');
+  const apps = Object.keys(APP_NAMES).sort((a, b) => APP_NAMES[a].localeCompare(APP_NAMES[b]));
+  const n = (app: string, plan: string) => r.totals.find((x) => x.app === app && x.plan === plan)?.companies ?? 0;
+  const people = (app: string) => r.totals.filter((x) => x.app === app).reduce((a, x) => a + x.people, 0);
   const waiting = r.requests.filter((q) => q.status === 'pending');
   layout('Licences', [], [
     card(`Buy requests waiting (${waiting.length})`, waiting.length ? h('table', { class: 't' },
@@ -423,15 +442,13 @@ async function licences() {
         h('td', null, `${cap(q.plan)} · ${q.seats ?? 'seats not set'}`),
         h('td', { class: 'sm' }, fmtDateTime(q.requested_at, 'en'), q.by ? h('div', { class: 'xs mut' }, q.by) : null),
         h('td', null, isOwner() ? h('button', { class: 'btn sm p', onclick: () => decideSheet(q) }, 'Decide') : null))))) : h('div', { class: 'empty' }, 'Nothing waiting.')),
-    card('Licences on this system', h('table', { class: 't' },
-      h('thead', null, h('tr', null, h('th', null, 'App'), h('th', null, 'Plan'), h('th', null, 'Seats'), h('th', null, 'Period'), h('th', null, 'State'))),
-      h('tbody', null, r.licences.map((l) => h('tr', { class: isOwner() ? 'r' : '', onclick: isOwner() ? () => licSheet(l) : undefined },
-        h('td', null, h('b', null, APP_NAMES[l.app] ?? l.app), l.trial_used_on ? h('div', { class: 'xs mut' }, `Trial used ${fmtDate(l.trial_used_on, 'en')}`) : null),
-        h('td', null, cap(l.plan)),
-        h('td', null, `${l.seats_used} / ${l.seats ?? 'unlimited'}`),
-        h('td', { class: 'sm' }, `${fmtDate(l.starts_on, 'en')} to ${l.ends_on ? fmtDate(l.ends_on, 'en') : 'no end'}`, l.note ? h('div', { class: 'xs mut' }, l.note) : null),
-        h('td', null, licState(l))))))),
-    card(null, h('p', { class: 'sm mut' }, 'The company starts free trials itself in Admin > Marketplace and asks to buy there. Approve a request once payment is in, and its plan turns on straight away. Change any licence by opening its row.')),
+    // 2026-12-31 user: this page counts plans across every company; each company's own licences are in Companies
+    card(`Active plans across all companies (${r.companies} ${r.companies === 1 ? 'company' : 'companies'})`, h('table', { class: 't' },
+      h('thead', null, h('tr', null, h('th', null, 'App'), ...PLANS.map((p) => h('th', { class: 'n' }, cap(p))), h('th', { class: 'n' }, 'People using it'))),
+      h('tbody', null, apps.map((a) => h('tr', null, h('td', null, h('b', null, APP_NAMES[a])),
+        ...PLANS.map((p) => h('td', { class: 'n' }, n(a, p) ? String(n(a, p)) : h('span', { class: 'faint' }, '0'))),
+        h('td', { class: 'n' }, String(people(a)))))))),
+    card(null, h('p', { class: 'sm mut' }, 'The company starts free plans and trials itself in Admin > Marketplace and asks to buy there. Approve a request once payment is in, and its plan turns on straight away. Change a company\'s licences in Companies: open the company, then a row under Licences on this company.')),
   ]);
 }
 
